@@ -9,6 +9,12 @@ import {
 } from "../../../lib/telegram";
 import { parseNaturalLanguageTask } from "../../../utils/nlpParser";
 import { calculateNextDueDate } from "../../../utils/recurring";
+import { buildAndSendMorningDigestForUser } from "../../../lib/reminders";
+import {
+  calculateSnoozeOneHour,
+  calculateSnoozeTomorrow,
+  formatWibDateTime,
+} from "../../../utils/date";
 
 function escapeHtml(text: string): string {
   return text
@@ -117,6 +123,76 @@ export const POST: APIRoute = async ({ request }) => {
         });
       }
 
+      if ((data.startsWith("snooze1h:") || data.startsWith("snoozetomorrow:")) && chatId && messageId) {
+        const isOneHour = data.startsWith("snooze1h:");
+        const taskId = data.replace(/^snooze(?:1h|tomorrow):/, "").trim();
+
+        const existingTask = await db
+          .select()
+          .from(tasks)
+          .where(eq(tasks.id, taskId))
+          .limit(1);
+
+        if (existingTask.length === 0 || !existingTask[0]) {
+          await answerCallbackQuery(cq.id, "Tugas tidak ditemukan atau telah dihapus.", true);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+
+        const task = existingTask[0];
+        if (task.isCompleted) {
+          await answerCallbackQuery(cq.id, "Tugas ini sudah selesai.", false);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+
+        const now = new Date();
+        const newDueDate = isOneHour
+          ? calculateSnoozeOneHour(task.dueDate, now)
+          : calculateSnoozeTomorrow(task.dueDate, now);
+
+        const diffHours = (newDueDate.getTime() - now.getTime()) / (1000 * 60 * 60);
+
+        await db
+          .update(tasks)
+          .set({
+            dueDate: newDueDate,
+            telegramReminded1h: false,
+            telegramReminded24h: diffHours > 2 ? false : task.telegramReminded24h,
+            updatedAt: now,
+          })
+          .where(eq(tasks.id, taskId));
+
+        const formattedNewDue = formatWibDateTime(newDueDate);
+        const toastMsg = isOneHour
+          ? `⏰ Diundur 1 jam → ${formattedNewDue}`
+          : `📅 Digeser ke besok → ${formattedNewDue}`;
+        await answerCallbackQuery(cq.id, toastMsg);
+
+        const snoozedMessage = `
+⏰ <b>Tenggat Tugas Dijadwalkan Ulang</b>
+━━━━━━━━━━━━━━━━━━━━━
+📌 <b>${escapeHtml(task.title)}</b>
+⏳ Tenggat Baru: <b>${escapeHtml(formattedNewDue)}</b>
+
+<i>${isOneHour ? "Di-snooze +1 jam via Telegram." : "Digeser ke besok via Telegram."}</i>
+        `.trim();
+
+        await editTelegramMessageText(chatId, messageId, snoozedMessage, {
+          parseMode: "HTML",
+          replyMarkup: {
+            inline_keyboard: [
+              [
+                { text: "✅ Selesaikan Sekarang", callback_data: `done:${task.id}` },
+                { text: "🌐 Buka Pangenget", url: "https://pangenget.vercel.app" },
+              ],
+              [
+                { text: "⏰ Snooze +1 Jam", callback_data: `snooze1h:${task.id}` },
+                { text: "📅 Geser Besok", callback_data: `snoozetomorrow:${task.id}` },
+              ],
+            ],
+          },
+        });
+      }
+
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
 
@@ -188,6 +264,7 @@ Halo <b>${escapeHtml(firstName)}</b>! Akun Anda telah terhubung aktif. ⚡
 
 <b>Perintah yang dapat digunakan:</b>
 • <code>/today</code> atau <code>/hariini</code> — Tugas aktif hari ini &amp; tombol selesai
+• <code>/ringkasan</code> atau <code>/digest</code> — Kirim Ringkasan Pagi (Urgent, Hari Ini, Overdue)
 • <code>/list</code> — Ringkasan tugas aktif
 • <code>/tambah &lt;tugas&gt;</code> — Catat tugas baru
 • <code>/help</code> — Panduan sintaks cerdas
@@ -237,6 +314,14 @@ Bot secara otomatis mengenali prioritas, kategori, dan tenggat waktu:
         `.trim();
 
         await sendTelegramMessage(chatId, helpText, { parseMode: "HTML" });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+
+      // Handle Command: /ringkasan atau /digest
+      if (rawText === "/ringkasan" || rawText === "/digest") {
+        await buildAndSendMorningDigestForUser(activeUserId, String(chatId), {
+          skipIfEmpty: false,
+        });
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
 

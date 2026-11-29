@@ -301,11 +301,112 @@ ${priorityEmoji} <b>${escapeHtml(task.title)}</b>
           { text: "✅ Selesaikan Sekarang", callback_data: `done:${task.id}` },
           { text: "🌐 Buka Pangenget", url: "https://pangenget.vercel.app" },
         ],
+        [
+          { text: "⏰ Snooze +1 Jam", callback_data: `snooze1h:${task.id}` },
+          { text: "📅 Geser Besok", callback_data: `snoozetomorrow:${task.id}` },
+        ],
       ],
     };
   }
 
   return sendTelegramMessage(chatId, message, options);
+}
+
+export interface MorningDigestTaskItem {
+  id: string;
+  title: string;
+  priority: string;
+  category: string;
+  dueDate: Date | null;
+}
+
+export interface MorningDigestPayload {
+  dateLabel: string;
+  overdue: MorningDigestTaskItem[];
+  dueToday: MorningDigestTaskItem[];
+  urgent: MorningDigestTaskItem[];
+}
+
+function formatDigestLine(item: MorningDigestTaskItem): string {
+  const cat =
+    item.category && item.category !== "Semua Tugas"
+      ? ` <code>#${escapeHtml(item.category)}</code>`
+      : "";
+  const timePart = item.dueDate
+    ? ` — <i>${new Intl.DateTimeFormat("id-ID", {
+        timeZone: "Asia/Jakarta",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(new Date(item.dueDate))} WIB</i>`
+    : "";
+  return `• <b>${escapeHtml(item.title)}</b>${cat}${timePart}`;
+}
+
+/**
+ * Send daily Morning Digest summarizing overdue, today's deadlines, and urgent tasks.
+ */
+export async function sendMorningDigest(
+  chatId: string | number,
+  digest: MorningDigestPayload
+): Promise<TelegramSendResult> {
+  const sections: string[] = [
+    `☀️ <b>Ringkasan Pagi Pangenget</b> (${escapeHtml(digest.dateLabel)})`,
+    "━━━━━━━━━━━━━━━━━━━━━",
+  ];
+
+  if (digest.overdue.length > 0) {
+    sections.push(`\n⚠️ <b>Terlewat / Overdue (${digest.overdue.length}):</b>`);
+    digest.overdue.slice(0, 5).forEach((t) => sections.push(formatDigestLine(t)));
+    if (digest.overdue.length > 5) {
+      sections.push(`<i>...dan ${digest.overdue.length - 5} tugas overdue lainnya</i>`);
+    }
+  }
+
+  if (digest.dueToday.length > 0) {
+    sections.push(`\n📅 <b>Tenggat Hari Ini (${digest.dueToday.length}):</b>`);
+    digest.dueToday.slice(0, 6).forEach((t) => sections.push(formatDigestLine(t)));
+    if (digest.dueToday.length > 6) {
+      sections.push(`<i>...dan ${digest.dueToday.length - 6} tugas hari ini lainnya</i>`);
+    }
+  }
+
+  if (digest.urgent.length > 0) {
+    sections.push(`\n🚨 <b>Prioritas Urgent (${digest.urgent.length}):</b>`);
+    digest.urgent.slice(0, 5).forEach((t) => sections.push(formatDigestLine(t)));
+    if (digest.urgent.length > 5) {
+      sections.push(`<i>...dan ${digest.urgent.length - 5} tugas urgent lainnya</i>`);
+    }
+  }
+
+  if (
+    digest.overdue.length === 0 &&
+    digest.dueToday.length === 0 &&
+    digest.urgent.length === 0
+  ) {
+    sections.push(
+      "\n✨ Tidak ada tugas overdue, tenggat hari ini, atau tugas urgent. Hari Anda siap direncanakan!"
+    );
+  } else {
+    sections.push("\n⚡ <i>Fokus, Kerjakan, Bereskan.</i>");
+  }
+
+  const keyboardRows: InlineKeyboardButton[][] = [];
+  const quickActionPool = [...digest.overdue, ...digest.dueToday, ...digest.urgent].slice(0, 3);
+  for (const t of quickActionPool) {
+    const shortTitle = t.title.length > 18 ? `${t.title.slice(0, 18)}...` : t.title;
+    keyboardRows.push([
+      { text: `✅ ${shortTitle}`, callback_data: `done:${t.id}` },
+      { text: "📅 Besok", callback_data: `snoozetomorrow:${t.id}` },
+    ]);
+  }
+  keyboardRows.push([
+    { text: "🌐 Buka Pangenget Web", url: "https://pangenget.vercel.app" },
+  ]);
+
+  return sendTelegramMessage(chatId, sections.join("\n"), {
+    parseMode: "HTML",
+    replyMarkup: { inline_keyboard: keyboardRows },
+  });
 }
 
 function escapeHtml(text: string): string {

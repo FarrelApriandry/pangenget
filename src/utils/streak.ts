@@ -9,7 +9,19 @@ export interface StreakData {
   longestStreak: number;
 }
 
+export const STREAK_CHANGE_EVENT = "pangenget:streak_change";
 const STORAGE_KEY = "pangenget_streak";
+
+export function syncStreakFromServer(serverStreak: StreakData): StreakData {
+  if (typeof window === "undefined") return serverStreak;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(serverStreak));
+    window.dispatchEvent(new CustomEvent<StreakData>(STREAK_CHANGE_EVENT, { detail: serverStreak }));
+  } catch {
+    // Ignore storage errors
+  }
+  return serverStreak;
+}
 
 export function getStreakData(): StreakData {
   if (typeof window === "undefined") {

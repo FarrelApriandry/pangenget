@@ -102,3 +102,89 @@ export function formatDueDateBadge(value: Date | string | null | undefined): Due
     isUpcoming: true,
   };
 }
+
+/**
+ * Return `YYYY-MM-DD` in Asia/Jakarta (WIB) timezone.
+ */
+export function getWibDateKey(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+/**
+ * Return current WIB date key and clock parts (`hours`, `minutes`, `totalMinutes`).
+ */
+export function getWibClockParts(date: Date = new Date()): {
+  dateKey: string;
+  hours: number;
+  minutes: number;
+  totalMinutes: number;
+} {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(date);
+
+  const lookup = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const hours = Number(lookup.hour ?? 0) % 24;
+  const minutes = Number(lookup.minute ?? 0);
+  const dateKey = `${lookup.year}-${lookup.month}-${lookup.day}`;
+
+  return {
+    dateKey,
+    hours,
+    minutes,
+    totalMinutes: hours * 60 + minutes,
+  };
+}
+
+/**
+ * Compute new due date when snoozing by +1 hour from the later of now or existing dueDate.
+ */
+export function calculateSnoozeOneHour(currentDueDate: Date | string | null | undefined, now: Date = new Date()): Date {
+  const existingMs = currentDueDate ? new Date(currentDueDate).getTime() : 0;
+  const baseMs = Number.isFinite(existingMs) && existingMs > now.getTime() ? existingMs : now.getTime();
+  return new Date(baseMs + 60 * 60 * 1000);
+}
+
+/**
+ * Move due date to the next day in WIB (Asia/Jakarta), preserving original WIB HH:mm or defaulting to 09:00 WIB.
+ */
+export function calculateSnoozeTomorrow(currentDueDate: Date | string | null | undefined, now: Date = new Date()): Date {
+  const existing = currentDueDate ? new Date(currentDueDate) : null;
+  const hasValidExisting = existing !== null && !Number.isNaN(existing.getTime());
+
+  const baseDate = hasValidExisting && existing.getTime() > now.getTime() ? existing : now;
+  const baseWib = getWibClockParts(baseDate);
+  const timeWib = hasValidExisting ? getWibClockParts(existing) : { hours: 9, minutes: 0 };
+
+  const [y, m, d] = baseWib.dateKey.split("-").map(Number);
+  // Construct UTC timestamp representing WIB + 1 calendar day at target HH:mm (WIB = UTC+7)
+  const utcMs = Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + 1, timeWib.hours - 7, timeWib.minutes, 0, 0);
+  return new Date(utcMs);
+}
+
+/**
+ * Format a Date as Indonesian WIB date-time string for Telegram messages.
+ */
+export function formatWibDateTime(date: Date | string): string {
+  return (
+    new Intl.DateTimeFormat("id-ID", {
+      timeZone: "Asia/Jakarta",
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(new Date(date)) + " WIB"
+  );
+}

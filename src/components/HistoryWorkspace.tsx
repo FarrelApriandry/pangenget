@@ -1,8 +1,24 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import type { Task } from "../db/schema";
+import type { UserAnalytics } from "../lib/analytics";
+import { authFetch } from "../lib/auth";
 import { TaskItem } from "./TaskItem";
-import { Archive, Trash2, Copy, Check, Flame, Sparkles, FileText, FileJson, Upload, Loader2 } from "lucide-react";
-import { getStreakData } from "../utils/streak";
+import {
+  Archive,
+  Trash2,
+  Copy,
+  Check,
+  Flame,
+  Sparkles,
+  FileText,
+  FileJson,
+  Upload,
+  Loader2,
+  Clock,
+  Trophy,
+  Activity,
+} from "lucide-react";
+import { getStreakData, syncStreakFromServer } from "../utils/streak";
 import {
   downloadTextFile,
   exportTasksToJson,
@@ -19,19 +35,59 @@ import {
 
 interface HistoryWorkspaceProps {
   initialTasks: Task[];
+  initialAnalytics?: UserAnalytics | undefined;
 }
 
-export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
+const HEATMAP_LEVEL_CLASSES: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: "bg-[#e8ecde]/60 dark:bg-[#20261b] border-[#d5dcce]/60 dark:border-[#333d29]/60",
+  1: "bg-[#d3dbc3] dark:bg-[#333d29] border-[#a4ac86]/50 dark:border-[#414833]",
+  2: "bg-[#a4ac86] dark:bg-[#414833] border-[#656d4a]/40 dark:border-[#656d4a]",
+  3: "bg-[#656d4a] dark:bg-[#656d4a] border-[#414833]/50 dark:border-[#a4ac86]/50",
+  4: "bg-[#333d29] dark:bg-[#a4ac86] border-[#333d29] dark:border-[#d3dbc3]",
+};
+
+export function HistoryWorkspace({ initialTasks, initialAnalytics }: HistoryWorkspaceProps) {
   const [tasks, setTasks] = useState<Task[]>(initialTasks);
+  const [analytics, setAnalytics] = useState<UserAnalytics | undefined>(initialAnalytics);
+  const [hoveredDay, setHoveredDay] = useState<UserAnalytics["heatmap"][number] | null>(null);
   const [copied, setCopied] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [importFeedback, setImportFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
+  const loadAnalytics = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/analytics");
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json.success && json.data) {
+        const data = json.data as UserAnalytics;
+        setAnalytics(data);
+        syncStreakFromServer({
+          currentStreak: data.currentStreak,
+          longestStreak: data.longestStreak,
+          lastCompletedDate: data.lastCompletedDate,
+        });
+      }
+    } catch {
+      // Ignore offline errors
+    }
+  }, []);
+
   // Sync on auth change & offline queue flush
   useEffect(() => {
     initOfflineSyncListeners();
+    if (initialAnalytics) {
+      syncStreakFromServer({
+        currentStreak: initialAnalytics.currentStreak,
+        longestStreak: initialAnalytics.longestStreak,
+        lastCompletedDate: initialAnalytics.lastCompletedDate,
+      });
+    } else {
+      void loadAnalytics();
+    }
+
     if (initialTasks.length > 0) {
       void saveTasksSnapshot(initialTasks);
     } else if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -40,21 +96,29 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
       });
     }
 
-    const reloadTasks = async () => {
+    const reloadAll = async () => {
       const res = await fetchTasksWithFallback();
       if (res?.tasks) setTasks(res.tasks);
+      void loadAnalytics();
     };
 
-    window.addEventListener("pangenget:auth_change", reloadTasks);
-    window.addEventListener(TASKS_SYNCED_EVENT, reloadTasks);
+    window.addEventListener("pangenget:auth_change", reloadAll);
+    window.addEventListener(TASKS_SYNCED_EVENT, reloadAll);
     return () => {
-      window.removeEventListener("pangenget:auth_change", reloadTasks);
-      window.removeEventListener(TASKS_SYNCED_EVENT, reloadTasks);
+      window.removeEventListener("pangenget:auth_change", reloadAll);
+      window.removeEventListener(TASKS_SYNCED_EVENT, reloadAll);
     };
-  }, []);
+  }, [initialAnalytics, initialTasks, loadAnalytics]);
 
   const completedTasks = tasks.filter((t) => t.isCompleted);
-  const streak = getStreakData();
+  const localStreak = getStreakData();
+  const streak = analytics
+    ? {
+        currentStreak: analytics.currentStreak,
+        longestStreak: analytics.longestStreak,
+        lastCompletedDate: analytics.lastCompletedDate,
+      }
+    : localStreak;
 
   // Copy Standup Summary
   const handleCopyStandup = async () => {
@@ -104,6 +168,7 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
         body: { action: "clear_completed" },
       });
       if (!res.ok) throw new Error(res.error);
+      void loadAnalytics();
     } catch {
       // Revert if error
       setTasks(initialTasks);
@@ -175,6 +240,7 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
 
       if (createdTasks.length > 0) {
         setTasks((prev) => [...createdTasks, ...prev]);
+        void loadAnalytics();
       }
 
       setImportFeedback({
@@ -201,11 +267,13 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
       method: "PATCH",
       body: { isCompleted: false },
     });
+    void loadAnalytics();
   };
 
   const handleDeleteTask = async (id: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== id));
     await resilientTaskMutation(`/api/tasks/${id}`, { method: "DELETE" });
+    void loadAnalytics();
   };
 
   const handleUpdateTask = async (id: string, updates: Partial<Task>) => {
@@ -336,6 +404,103 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
           {importFeedback.message}
         </div>
       )}
+
+      {/* DB-Synced Streak, Focus Metrics & 30-Day Activity Heatmap */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Metrics Cards */}
+        <div className="grid grid-cols-2 gap-3">
+          <div className="p-4 rounded-2xl border border-[#d5dcce] dark:border-[#333d29] bg-white/80 dark:bg-[#20261b]/80 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86]">
+              <Flame size={14} />
+              <span>Streak Aktif</span>
+            </div>
+            <div className="text-2xl font-black text-[#333d29] dark:text-[#f5f7f1] tabular-nums">
+              {streak.currentStreak} <span className="text-xs font-semibold">hari</span>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl border border-[#d5dcce] dark:border-[#333d29] bg-white/80 dark:bg-[#20261b]/80 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86]">
+              <Trophy size={14} />
+              <span>Rekor Terbaik</span>
+            </div>
+            <div className="text-2xl font-black text-[#333d29] dark:text-[#f5f7f1] tabular-nums">
+              {streak.longestStreak} <span className="text-xs font-semibold">hari</span>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl border border-[#d5dcce] dark:border-[#333d29] bg-white/80 dark:bg-[#20261b]/80 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86]">
+              <Clock size={14} />
+              <span>Fokus Hari Ini</span>
+            </div>
+            <div className="text-2xl font-black text-[#333d29] dark:text-[#f5f7f1] tabular-nums">
+              {analytics?.focusMinutesToday ?? 0} <span className="text-xs font-semibold">menit</span>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl border border-[#d5dcce] dark:border-[#333d29] bg-white/80 dark:bg-[#20261b]/80 space-y-1">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86]">
+              <Activity size={14} />
+              <span>Total Fokus</span>
+            </div>
+            <div className="text-2xl font-black text-[#333d29] dark:text-[#f5f7f1] tabular-nums">
+              {analytics?.totalFocusMinutes ?? 0} <span className="text-xs font-semibold">m</span>
+            </div>
+            <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              {analytics?.focusSessionsCount ?? 0} sesi tercatat
+            </div>
+          </div>
+        </div>
+
+        {/* 30-Day Activity Heatmap */}
+        <div className="lg:col-span-2 p-5 rounded-2xl border border-[#d5dcce] dark:border-[#333d29] bg-white/80 dark:bg-[#20261b]/80 flex flex-col justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#333d29] dark:text-[#f5f7f1]">
+                Heatmap Aktivitas 30 Hari Terakhir
+              </h3>
+              <p className="text-[11px] text-[#414833]/80 dark:text-[#d3dbc3]/80">
+                {hoveredDay
+                  ? `${hoveredDay.label}: ${hoveredDay.completedCount} tugas selesai • ${hoveredDay.focusMinutes} menit fokus`
+                  : "Gabungan tugas selesai dan durasi sesi Mode Fokus (tersinkronisasi ke PostgreSQL)"}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 text-[10px] text-neutral-500 dark:text-neutral-400">
+              <span>Sepi</span>
+              {([0, 1, 2, 3, 4] as const).map((lvl) => (
+                <span
+                  key={lvl}
+                  className={`w-3 h-3 rounded-xs border ${HEATMAP_LEVEL_CLASSES[lvl]}`}
+                />
+              ))}
+              <span>Padat</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-10 sm:grid-cols-15 gap-1.5 sm:gap-2">
+            {(analytics?.heatmap || []).map((day) => (
+              <button
+                key={day.date}
+                type="button"
+                onMouseEnter={() => setHoveredDay(day)}
+                onFocus={() => setHoveredDay(day)}
+                onMouseLeave={() => setHoveredDay(null)}
+                title={`${day.label}: ${day.completedCount} tugas selesai, ${day.focusMinutes}m fokus`}
+                className={`aspect-square w-full rounded-md border transition-transform hover:scale-110 focus:outline-none focus:ring-2 focus:ring-[#656d4a] ${
+                  HEATMAP_LEVEL_CLASSES[day.level]
+                }`}
+              />
+            ))}
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-neutral-400">
+            <span>{analytics?.heatmap?.[0]?.label || "30 hari lalu"}</span>
+            <span>Hari ini ({analytics?.heatmap?.[analytics.heatmap.length - 1]?.label || "Hari ini"})</span>
+          </div>
+        </div>
+      </div>
 
       {/* Completed Tasks List */}
       <div className="space-y-2.5">

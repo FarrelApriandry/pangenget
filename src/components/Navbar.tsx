@@ -2,7 +2,8 @@ import { useState, useEffect } from "react";
 import { ThemeToggle } from "./ThemeToggle";
 import { UserButton } from "./UserButton";
 import { Flame, CheckCircle2, Clock, FolderKanban, Archive, Calendar, WifiOff, RefreshCw, CloudUpload } from "lucide-react";
-import { getStreakData } from "../utils/streak";
+import { getStreakData, STREAK_CHANGE_EVENT, syncStreakFromServer, type StreakData } from "../utils/streak";
+import { authFetch } from "../lib/auth";
 import {
   flushOfflineQueue,
   initOfflineSyncListeners,
@@ -31,16 +32,44 @@ export function Navbar({ siteName = "Pangenget", currentPath = "/" }: NavbarProp
     const s = getStreakData();
     setStreak(s.currentStreak);
 
+    const loadDbStreak = async () => {
+      try {
+        const res = await authFetch("/api/analytics");
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json.success && json.data) {
+          const synced = syncStreakFromServer({
+            currentStreak: json.data.currentStreak,
+            longestStreak: json.data.longestStreak,
+            lastCompletedDate: json.data.lastCompletedDate,
+          });
+          setStreak(synced.currentStreak);
+        }
+      } catch {
+        // Offline fallback keeps cached localStorage streak
+      }
+    };
+
+    const handleStreakChange = (e: Event) => {
+      const detail = (e as CustomEvent<StreakData>).detail;
+      if (detail) setStreak(detail.currentStreak);
+    };
+
     const handleOfflineChange = (e: Event) => {
       const detail = (e as CustomEvent<OfflineStatusDetail>).detail;
       if (detail) setOfflineState(detail);
     };
 
     window.addEventListener(OFFLINE_STATE_EVENT, handleOfflineChange);
+    window.addEventListener(STREAK_CHANGE_EVENT, handleStreakChange);
+    window.addEventListener("pangenget:auth_change", loadDbStreak);
     initOfflineSyncListeners();
+    void loadDbStreak();
 
     return () => {
       window.removeEventListener(OFFLINE_STATE_EVENT, handleOfflineChange);
+      window.removeEventListener(STREAK_CHANGE_EVENT, handleStreakChange);
+      window.removeEventListener("pangenget:auth_change", loadDbStreak);
     };
   }, []);
 

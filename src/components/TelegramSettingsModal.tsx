@@ -25,6 +25,8 @@ export function TelegramSettingsModal({ isOpen, onClose, user }: TelegramSetting
   const [telegramEnabled, setTelegramEnabled] = useState(true);
   const [remind24h, setRemind24h] = useState(true);
   const [remind1h, setRemind1h] = useState(true);
+  const [morningDigestEnabled, setMorningDigestEnabled] = useState(true);
+  const [morningDigestTime, setMorningDigestTime] = useState("07:30");
 
   const [isLoading, setIsLoading] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
@@ -59,6 +61,8 @@ export function TelegramSettingsModal({ isOpen, onClose, user }: TelegramSetting
           setTelegramEnabled(json.data.telegramEnabled !== false);
           setRemind24h(json.data.remind24h !== false);
           setRemind1h(json.data.remind1h !== false);
+          setMorningDigestEnabled(json.data.morningDigestEnabled !== false);
+          setMorningDigestTime(json.data.morningDigestTime || "07:30");
         }
       } catch (err: any) {
         console.error("Gagal memuat pengaturan Telegram:", err);
@@ -152,6 +156,8 @@ export function TelegramSettingsModal({ isOpen, onClose, user }: TelegramSetting
           telegramEnabled,
           remind24h,
           remind1h,
+          morningDigestEnabled,
+          morningDigestTime,
         }),
       });
 
@@ -365,6 +371,33 @@ export function TelegramSettingsModal({ isOpen, onClose, user }: TelegramSetting
                     <span><strong>Peringatan Mendesak H-1 Jam</strong> (1 jam sebelum tenggat)</span>
                   </div>
                 </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <label className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={morningDigestEnabled}
+                      disabled={!telegramEnabled}
+                      onChange={(e) => setMorningDigestEnabled(e.target.checked)}
+                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 accent-amber-500 cursor-pointer disabled:opacity-40"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <Bell size={13} className="text-amber-500" />
+                      <span><strong>Ringkasan Pagi</strong> (Urgent, Hari Ini, Overdue)</span>
+                    </div>
+                  </label>
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="time"
+                      value={morningDigestTime}
+                      disabled={!telegramEnabled || !morningDigestEnabled}
+                      onChange={(e) => setMorningDigestTime(e.target.value)}
+                      className="px-2 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 disabled:opacity-40"
+                    />
+                    <span className="text-[11px] text-neutral-400">WIB</span>
+                  </div>
+                </div>
               </div>
             </div>
 

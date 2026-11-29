@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, uuid, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, uuid, jsonb, integer } from "drizzle-orm/pg-core";
 
 export interface SubTask {
   id: string;
@@ -46,12 +46,29 @@ export const userSettings = pgTable("user_settings", {
   telegramEnabled: boolean("telegram_enabled").default(true).notNull(),
   remind24h: boolean("remind_24h").default(true).notNull(),
   remind1h: boolean("remind_1h").default(true).notNull(),
+  morningDigestEnabled: boolean("morning_digest_enabled").default(true).notNull(),
+  morningDigestTime: text("morning_digest_time").default("07:30").notNull(),
+  lastMorningDigestDate: text("last_morning_digest_date"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });
 
 export type UserSettings = typeof userSettings.$inferSelect;
 export type NewUserSettings = typeof userSettings.$inferInsert;
+
+export const focusSessions = pgTable("focus_sessions", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: text("user_id"),
+  taskId: uuid("task_id"),
+  taskTitle: text("task_title").notNull(),
+  mode: text("mode", { enum: ["pomodoro", "deep", "stopwatch"] }).default("pomodoro").notNull(),
+  durationSeconds: integer("duration_seconds").notNull(),
+  completedAt: timestamp("completed_at").defaultNow().notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+});
+
+export type FocusSession = typeof focusSessions.$inferSelect;
+export type NewFocusSession = typeof focusSessions.$inferInsert;
 
 // Legacy notes table preserved for backwards compatibility
 export const notes = pgTable("notes", {

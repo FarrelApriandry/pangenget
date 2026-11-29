@@ -32,6 +32,8 @@ export const GET: APIRoute = async ({ request, cookies }) => {
           telegramEnabled: true,
           remind24h: true,
           remind1h: true,
+          morningDigestEnabled: true,
+          morningDigestTime: "07:30",
         },
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
@@ -55,7 +57,20 @@ export const POST: APIRoute = async ({ request, cookies }) => {
     }
 
     const body = await request.json();
-    const { telegramChatId, telegramUsername, telegramEnabled, remind24h, remind1h } = body;
+    const {
+      telegramChatId,
+      telegramUsername,
+      telegramEnabled,
+      remind24h,
+      remind1h,
+      morningDigestEnabled,
+      morningDigestTime,
+    } = body;
+
+    const validDigestTime =
+      typeof morningDigestTime === "string" && /^\d{2}:\d{2}$/.test(morningDigestTime.trim())
+        ? morningDigestTime.trim()
+        : "07:30";
 
     const payload = {
       userId,
@@ -64,6 +79,8 @@ export const POST: APIRoute = async ({ request, cookies }) => {
       telegramEnabled: typeof telegramEnabled === "boolean" ? telegramEnabled : true,
       remind24h: typeof remind24h === "boolean" ? remind24h : true,
       remind1h: typeof remind1h === "boolean" ? remind1h : true,
+      morningDigestEnabled: typeof morningDigestEnabled === "boolean" ? morningDigestEnabled : true,
+      morningDigestTime: validDigestTime,
       updatedAt: new Date(),
     };
 

@@ -15,7 +15,13 @@ import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
 import { playCompletionSound, playPopSound } from "../utils/audio";
 import { parseNaturalLanguageTask, type ParsedTaskInput } from "../utils/nlpParser";
 import { fireTaskCompletionConfetti } from "../utils/confetti";
-import { getStreakData, recordTaskCompletionForStreak, type StreakData } from "../utils/streak";
+import {
+  getStreakData,
+  recordTaskCompletionForStreak,
+  STREAK_CHANGE_EVENT,
+  syncStreakFromServer,
+  type StreakData,
+} from "../utils/streak";
 import { parseDateTimeInput, toDateTimeLocalValue } from "../utils/date";
 import { parseBulkTaskLines } from "../utils/taskExport";
 import {
@@ -187,7 +193,33 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
       if (taskRes?.tasks) {
         setTasks(taskRes.tasks);
       }
+      void refreshStreakFromDb();
     };
+
+    const refreshStreakFromDb = async () => {
+      try {
+        const res = await authFetch("/api/analytics");
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json.success && json.data) {
+          const synced = syncStreakFromServer({
+            currentStreak: json.data.currentStreak,
+            longestStreak: json.data.longestStreak,
+            lastCompletedDate: json.data.lastCompletedDate,
+          });
+          setStreakData(synced);
+        }
+      } catch {
+        // Offline fallback keeps cached streak
+      }
+    };
+
+    const handleStreakEvent = (e: Event) => {
+      const detail = (e as CustomEvent<StreakData>).detail;
+      if (detail) setStreakData(detail);
+    };
+
+    void refreshStreakFromDb();
 
     const handleCategoryChange = async () => {
       try {
@@ -202,12 +234,16 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     };
 
     window.addEventListener("pangenget:auth_change", handleAuthChange);
+    window.addEventListener("pangenget:auth_change", refreshStreakFromDb);
     window.addEventListener("pangenget:category_change", handleCategoryChange);
     window.addEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
+    window.addEventListener(STREAK_CHANGE_EVENT, handleStreakEvent);
     return () => {
       window.removeEventListener("pangenget:auth_change", handleAuthChange);
+      window.removeEventListener("pangenget:auth_change", refreshStreakFromDb);
       window.removeEventListener("pangenget:category_change", handleCategoryChange);
       window.removeEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
+      window.removeEventListener(STREAK_CHANGE_EVENT, handleStreakEvent);
     };
   }, []);
 

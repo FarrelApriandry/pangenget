@@ -10,6 +10,7 @@ async function main() {
     console.log(`- Tugas diperiksa dalam rentang 24 jam: ${summary.checkedTasks}`);
     console.log(`- Notifikasi H-24 Jam terkirim: ${summary.sent24h}`);
     console.log(`- Notifikasi H-1 Jam terkirim: ${summary.sent1h}`);
+    console.log(`- Ringkasan Pagi (Morning Digest) terkirim: ${summary.digestSent}`);
     console.log(`- Tugas dilewati (belum waktunya / sudah dikirim / tanpa Telegram): ${summary.skipped}`);
     
     if (summary.errors.length > 0) {

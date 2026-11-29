@@ -4,8 +4,10 @@ import { HistoryWorkspace } from "../components/HistoryWorkspace";
 import { db } from "../db";
 import { tasks } from "../db/schema";
 import { desc, eq, isNull } from "drizzle-orm";
+import { getUserAnalytics, type UserAnalytics } from "../lib/analytics";
 
 let initialTasks: any[] = [];
+let initialAnalytics: UserAnalytics | undefined = undefined;
 const userId = Astro.cookies.get("pangenget_user_id")?.value || null;
 
 try {
@@ -16,6 +18,8 @@ try {
       .from(tasks)
       .where(condition)
       .orderBy(desc(tasks.completedAt), desc(tasks.createdAt));
+
+    initialAnalytics = await getUserAnalytics(userId);
   }
 } catch (err: any) {
   console.error("DB error in riwayat.astro:", err.message);
@@ -26,5 +30,5 @@ try {
   title="Riwayat & Arsip — Pangenget"
   description="Tinjau catatan tugas yang telah diselesaikan, pantau streak harian, dan ekspor ringkasan tugas."
 >
-  <HistoryWorkspace client:load initialTasks={initialTasks} />
+  <HistoryWorkspace client:load initialTasks={initialTasks} initialAnalytics={initialAnalytics} />
 </BaseLayout>

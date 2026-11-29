@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import type { Task, SubTask } from "../db/schema";
+import { authFetch } from "../lib/auth";
 import {
   fetchTasksWithFallback,
   initOfflineSyncListeners,
@@ -20,6 +21,7 @@ import {
   Clock,
   Tag,
   Check,
+  BookmarkCheck,
 } from "lucide-react";
 
 interface FocusWorkspaceProps {
@@ -44,14 +46,66 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
   const [timeLeft, setTimeLeft] = useState(defaultSeconds);
   const [isRunning, setIsRunning] = useState(false);
   const [hasFinished, setHasFinished] = useState(false);
+  const [todayFocusMinutes, setTodayFocusMinutes] = useState(0);
+  const [sessionSavedMsg, setSessionSavedMsg] = useState<string | null>(null);
+  const [isSavingSession, setIsSavingSession] = useState(false);
 
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
+  const hasAutoLoggedRef = useRef(false);
+
+  const loadFocusMinutesToday = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/analytics");
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.data) {
+          setTodayFocusMinutes(json.data.focusMinutesToday || 0);
+        }
+      }
+    } catch {
+      // Ignore offline error
+    }
+  }, []);
+
+  const persistFocusSession = useCallback(
+    async (durationSeconds: number, mode: "pomodoro" | "deep" | "stopwatch") => {
+      if (durationSeconds < 10) return;
+      setIsSavingSession(true);
+      try {
+        const res = await resilientTaskMutation("/api/focus-sessions", {
+          method: "POST",
+          body: {
+            taskId: currentTask?.id || null,
+            taskTitle: currentTask?.title || "Sesi Fokus",
+            mode,
+            durationSeconds,
+            completedAt: new Date().toISOString(),
+          },
+        });
+        if (res.ok) {
+          const mins = Math.max(1, Math.round(durationSeconds / 60));
+          setTodayFocusMinutes((prev) => prev + mins);
+          setSessionSavedMsg(
+            res.offlineQueued
+              ? `Sesi ${mins} menit disimpan offline (akan sinkron saat online).`
+              : `Sesi fokus ${mins} menit tercatat ke riwayat!`
+          );
+          void loadFocusMinutesToday();
+        }
+      } finally {
+        setIsSavingSession(false);
+      }
+    },
+    [currentTask?.id, currentTask?.title, loadFocusMinutesToday]
+  );
 
   // Switch Timer Mode
   const switchMode = (mode: "pomodoro" | "deep" | "stopwatch") => {
     setTimerMode(mode);
     setIsRunning(false);
     setHasFinished(false);
+    setSessionSavedMsg(null);
+    hasAutoLoggedRef.current = false;
     setTimeLeft(mode === "pomodoro" ? 25 * 60 : mode === "deep" ? 50 * 60 : 0);
   };
 
@@ -68,6 +122,11 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
             setIsRunning(false);
             setHasFinished(true);
             playCompletionSound(true);
+            if (!hasAutoLoggedRef.current) {
+              hasAutoLoggedRef.current = true;
+              const completedDuration = timerMode === "pomodoro" ? 25 * 60 : 50 * 60;
+              void persistFocusSession(completedDuration, timerMode);
+            }
             return 0;
           }
           return prev - 1;
@@ -80,7 +139,22 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
     };
-  }, [isRunning, timerMode]);
+  }, [isRunning, timerMode, persistFocusSession]);
+
+  // Update browser tab title with live countdown while running
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (isRunning) {
+      const m = String(Math.floor(timeLeft / 60)).padStart(2, "0");
+      const s = String(timeLeft % 60).padStart(2, "0");
+      document.title = `[${m}:${s}] ${currentTask?.title || "Fokus"} — Pangenget`;
+    } else {
+      document.title = "Mode Fokus — Pangenget";
+    }
+    return () => {
+      document.title = "Mode Fokus — Pangenget";
+    };
+  }, [isRunning, timeLeft, currentTask?.title]);
 
   // Auth & offline sync listener
   useEffect(() => {
@@ -96,15 +170,17 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
     const reloadTasks = async () => {
       const res = await fetchTasksWithFallback();
       if (res?.tasks) setTasks(res.tasks);
+      void loadFocusMinutesToday();
     };
 
+    void loadFocusMinutesToday();
     window.addEventListener("pangenget:auth_change", reloadTasks);
     window.addEventListener(TASKS_SYNCED_EVENT, reloadTasks);
     return () => {
       window.removeEventListener("pangenget:auth_change", reloadTasks);
       window.removeEventListener(TASKS_SYNCED_EVENT, reloadTasks);
     };
-  }, []);
+  }, [loadFocusMinutesToday]);
 
   // Format Time string
   const formatTime = (secs: number) => {
@@ -158,17 +234,35 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
     }
   };
 
+  const elapsedSeconds =
+    timerMode === "stopwatch" ? timeLeft : Math.max(0, defaultSeconds - timeLeft);
+
+  const handleManualSaveSession = async () => {
+    if (elapsedSeconds < 10 || isSavingSession) return;
+    await persistFocusSession(elapsedSeconds, timerMode);
+    hasAutoLoggedRef.current = true;
+    setIsRunning(false);
+    setTimeLeft(defaultSeconds);
+    setHasFinished(false);
+  };
+
   return (
     <div className="w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8 animate-fade-in">
       {/* Top Navigation Back link */}
-      <div className="flex items-center justify-between">
-        <a
-          href="/"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 hover:text-neutral-900 dark:hover:text-white transition-colors press-scale"
-        >
-          <ArrowLeft size={14} />
-          <span>Kembali ke Hari Ini</span>
-        </a>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          <a
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 hover:text-neutral-900 dark:hover:text-white transition-colors press-scale"
+          >
+            <ArrowLeft size={14} />
+            <span>Kembali ke Hari Ini</span>
+          </a>
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#e8ecde] dark:bg-[#20261b] text-[#656d4a] dark:text-[#d3dbc3] border border-[#d3dbc3] dark:border-[#333d29]">
+            <Clock size={11} />
+            <span>Fokus Hari Ini: {todayFocusMinutes} menit</span>
+          </span>
+        </div>
 
         {/* Task Switcher Dropdown */}
         {activeTasks.length > 1 && (
@@ -276,11 +370,14 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
                 </div>
               )}
 
-              {/* Play / Pause / Reset Controls */}
-              <div className="flex items-center justify-center gap-3 pt-2">
+              {/* Play / Pause / Save / Reset Controls */}
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsRunning(!isRunning)}
+                  onClick={() => {
+                    setSessionSavedMsg(null);
+                    setIsRunning(!isRunning);
+                  }}
                   className={`inline-flex items-center gap-2 px-6 py-3 rounded-2xl font-bold text-sm shadow-md transition-all press-scale cursor-pointer ${
                     isRunning
                       ? "bg-amber-600 hover:bg-amber-700 text-white"
@@ -291,19 +388,40 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
                   <span>{isRunning ? "Jeda" : "Mulai Fokus"}</span>
                 </button>
 
+                {!isRunning && elapsedSeconds >= 60 && !hasFinished && (
+                  <button
+                    type="button"
+                    onClick={handleManualSaveSession}
+                    disabled={isSavingSession}
+                    className="inline-flex items-center gap-1.5 px-4 py-3 rounded-2xl font-semibold text-xs sm:text-sm bg-[#e8ecde] hover:bg-[#d3dbc3] dark:bg-[#293121] dark:hover:bg-[#333d29] text-[#333d29] dark:text-[#f5f7f1] border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale disabled:opacity-50 cursor-pointer"
+                    title="Simpan durasi sesi fokus ini ke riwayat database"
+                  >
+                    <BookmarkCheck size={16} />
+                    <span>Simpan Sesi ({Math.max(1, Math.round(elapsedSeconds / 60))}m)</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
                     setIsRunning(false);
                     setTimeLeft(defaultSeconds);
                     setHasFinished(false);
+                    setSessionSavedMsg(null);
+                    hasAutoLoggedRef.current = false;
                   }}
-                  className="p-3 rounded-2xl border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors press-scale"
+                  className="p-3 rounded-2xl border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors press-scale cursor-pointer"
                   title="Reset Timer"
                 >
                   <RotateCcw size={18} />
                 </button>
               </div>
+
+              {sessionSavedMsg && (
+                <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  {sessionSavedMsg}
+                </p>
+              )}
             </div>
 
             {/* Subtasks checklist inside focus view */}
