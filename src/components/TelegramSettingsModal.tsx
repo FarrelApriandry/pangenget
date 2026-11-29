@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { authFetch, type AuthUser } from "../lib/auth";
+import { CustomTimePicker } from "./ui/CustomTimePicker";
 import {
   X,
   Send,
@@ -387,16 +388,15 @@ export function TelegramSettingsModal({ isOpen, onClose, user }: TelegramSetting
                     </div>
                   </label>
 
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="time"
-                      value={morningDigestTime}
-                      disabled={!telegramEnabled || !morningDigestEnabled}
-                      onChange={(e) => setMorningDigestTime(e.target.value)}
-                      className="px-2 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 disabled:opacity-40"
-                    />
-                    <span className="text-[11px] text-neutral-400">WIB</span>
-                  </div>
+                  <CustomTimePicker
+                    ariaLabel="Jam Ringkasan Pagi WIB"
+                    alignRight
+                    value={morningDigestTime}
+                    disabled={!telegramEnabled || !morningDigestEnabled}
+                    onChange={setMorningDigestTime}
+                    presets={["06:30", "07:00", "07:30", "08:00", "09:00"]}
+                    suffix="WIB"
+                  />
                 </div>
               </div>
             </div>

@@ -11,6 +11,7 @@ import {
 import { playCompletionSound, playPopSound } from "../utils/audio";
 import { fireTaskCompletionConfetti } from "../utils/confetti";
 import { recordTaskCompletionForStreak } from "../utils/streak";
+import { CustomSelect } from "./ui/CustomSelect";
 import {
   Play,
   Pause,
@@ -268,20 +269,21 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
         {activeTasks.length > 1 && (
           <div className="flex items-center gap-2 text-xs">
             <span className="text-neutral-400">Pilih Tugas:</span>
-            <select
+            <CustomSelect
+              ariaLabel="Pilih tugas fokus"
+              variant="compact"
+              alignRight
               value={selectedTaskId}
-              onChange={(e) => {
-                setSelectedTaskId(e.target.value);
+              onChange={(val) => {
+                setSelectedTaskId(val);
                 playPopSound(true);
               }}
-              className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
-            >
-              {activeTasks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.title.slice(0, 32)}
-                </option>
-              ))}
-            </select>
+              className="max-w-[230px]"
+              options={activeTasks.map((t) => ({
+                value: t.id,
+                label: t.title.slice(0, 36),
+              }))}
+            />
           </div>
         )}
       </div>

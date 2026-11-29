@@ -12,6 +12,9 @@ import { TaskItem } from "./TaskItem";
 import { TaskFilter, type FilterStatus } from "./TaskFilter";
 import { TaskStats } from "./TaskStats";
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
+import { CustomSelect } from "./ui/CustomSelect";
+import { CustomDateTimePicker } from "./ui/CustomDateTimePicker";
+import { PRIORITY_OPTIONS, REPEAT_OPTIONS } from "./ui/taskSelectOptions";
 import { playCompletionSound, playPopSound } from "../utils/audio";
 import { parseNaturalLanguageTask, type ParsedTaskInput } from "../utils/nlpParser";
 import { fireTaskCompletionConfetti } from "../utils/confetti";
@@ -1087,16 +1090,12 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
                   <label className="block text-[11px] sm:text-xs lg:text-xs font-semibold text-neutral-500 dark:text-neutral-400 mb-1">
                     Prioritas {parsedNLP.priority && "(ditimpa oleh teks)"}
                   </label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Prioritas tugas"
                     value={parsedNLP.priority || newPriority}
-                    onChange={(e) => setNewPriority(e.target.value as any)}
-                    className="w-full px-2.5 py-1.5 lg:py-2 text-xs sm:text-sm rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-none cursor-pointer"
-                  >
-                    <option value="urgent">🔴 Urgent (!urgent)</option>
-                    <option value="high">🟠 Tinggi (!tinggi)</option>
-                    <option value="medium">🔵 Sedang (!sedang)</option>
-                    <option value="low">⚪ Rendah (!rendah)</option>
-                  </select>
+                    onChange={(val) => setNewPriority(val as Task["priority"])}
+                    options={PRIORITY_OPTIONS}
+                  />
                 </div>
 
                 {/* Category Selection Dropdown */}
@@ -1113,18 +1112,15 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
                       + Buat di /kategori
                     </a>
                   </div>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Kategori tugas"
                     value={parsedNLP.category || newCategory}
-                    onChange={(e) => setNewCategory(e.target.value)}
-                    className="w-full px-2.5 py-1.5 lg:py-2 text-xs sm:text-sm rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-none focus:ring-1 focus:ring-[#333d29] cursor-pointer"
-                  >
-                    <option value="Semua Tugas">Semua Tugas (Default)</option>
-                    {availableCategoryOptions.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setNewCategory}
+                    options={[
+                      { value: "Semua Tugas", label: "Semua Tugas (Default)" },
+                      ...availableCategoryOptions.map((cat) => ({ value: cat, label: cat })),
+                    ]}
+                  />
                 </div>
 
                 {/* Repeat Selection */}
@@ -1132,17 +1128,12 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
                   <label className="block text-[11px] sm:text-xs lg:text-xs font-semibold text-neutral-500 dark:text-neutral-400 mb-1">
                     Ulangi (Rutin)
                   </label>
-                  <select
+                  <CustomSelect
+                    ariaLabel="Pengulangan tugas"
                     value={newRepeatType}
-                    onChange={(e) => setNewRepeatType(e.target.value as any)}
-                    className="w-full px-2.5 py-1.5 lg:py-2 text-xs sm:text-sm rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-none cursor-pointer"
-                  >
-                    <option value="none">Tidak Berulang</option>
-                    <option value="daily">🔁 Setiap Hari (Harian)</option>
-                    <option value="weekdays">💼 Hari Kerja (Senin–Jumat)</option>
-                    <option value="weekly">📅 Setiap Minggu (Mingguan)</option>
-                    <option value="monthly">🗓️ Setiap Bulan (Bulanan)</option>
-                  </select>
+                    onChange={(val) => setNewRepeatType(val as Task["repeatType"])}
+                    options={REPEAT_OPTIONS}
+                  />
                 </div>
 
                 {/* Due Date & Time */}
@@ -1151,25 +1142,16 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
                     <label className="block text-[11px] sm:text-xs lg:text-xs font-semibold text-neutral-500 dark:text-neutral-400">
                       Tenggat Waktu {parsedNLP.dueDate && "(ditimpa teks)"}
                     </label>
-                    {!parsedNLP.dueDate && newDueDate && (
-                      <button
-                        type="button"
-                        onClick={() => setNewDueDate("")}
-                        className="text-[10px] text-neutral-400 hover:text-rose-500 cursor-pointer"
-                      >
-                        Reset
-                      </button>
-                    )}
                   </div>
-                  <input
-                    type="datetime-local"
+                  <CustomDateTimePicker
+                    ariaLabel="Tenggat waktu tugas"
+                    alignRight
                     value={
                       parsedNLP.dueDate
                         ? toDateTimeLocalValue(parsedNLP.dueDate)
                         : newDueDate
                     }
-                    onChange={(e) => setNewDueDate(e.target.value)}
-                    className="w-full px-2.5 py-1.5 lg:py-2 text-xs sm:text-sm rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 focus:outline-none cursor-pointer"
+                    onChange={setNewDueDate}
                   />
                 </div>
               </div>
@@ -1208,16 +1190,19 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
         <div className="flex items-center gap-1.5">
           <ListOrdered size={13} />
           <span>Urutkan:</span>
-          <select
+          <CustomSelect
+            ariaLabel="Urutkan daftar tugas"
+            variant="ghost"
+            alignRight
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as any)}
-            className="bg-transparent border-0 text-neutral-800 dark:text-neutral-200 font-medium focus:outline-none cursor-pointer"
-          >
-            <option value="default">Default (Penting &amp; Status)</option>
-            <option value="priority">Prioritas Tertinggi</option>
-            <option value="dueDate">Tenggat Terdekat</option>
-            <option value="title">Alfabetis (A-Z)</option>
-          </select>
+            onChange={(val) => setSortBy(val as typeof sortBy)}
+            options={[
+              { value: "default", label: "Default (Penting & Status)" },
+              { value: "priority", label: "Prioritas Tertinggi" },
+              { value: "dueDate", label: "Tenggat Terdekat" },
+              { value: "title", label: "Alfabetis (A-Z)" },
+            ]}
+          />
         </div>
       </div>
 

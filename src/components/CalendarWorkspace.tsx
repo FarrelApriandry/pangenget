@@ -20,6 +20,9 @@ import {
 } from "lucide-react";
 import { playCompletionSound, playPopSound } from "../utils/audio";
 import { formatTimeShort } from "../utils/date";
+import { CustomSelect } from "./ui/CustomSelect";
+import { CustomTimePicker } from "./ui/CustomTimePicker";
+import { COMPACT_PRIORITY_OPTIONS } from "./ui/taskSelectOptions";
 
 interface CalendarWorkspaceProps {
   initialTasks: Task[];
@@ -484,31 +487,32 @@ export function CalendarWorkspace({
 
           {/* Category Filter */}
           <div className="flex items-center gap-1.5">
-            <select
+            <CustomSelect
+              ariaLabel="Filter kategori kalender"
+              variant="compact"
               value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="text-xs px-2.5 py-1.5 rounded-xl border border-[#d3dbc3] dark:border-[#333d29] bg-white dark:bg-[#20261b] text-[#333d29] dark:text-[#f5f7f1] focus:outline-none cursor-pointer"
-            >
-              <option value="all">Semua Kategori</option>
-              {categories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedCategory}
+              options={[
+                { value: "all", label: "Semua Kategori" },
+                ...categories.map((cat) => ({ value: cat, label: cat })),
+              ]}
+            />
           </div>
 
           {/* Status Filter */}
           <div className="flex items-center gap-1.5">
-            <select
+            <CustomSelect
+              ariaLabel="Filter status kalender"
+              variant="compact"
+              alignRight
               value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value as any)}
-              className="text-xs px-2.5 py-1.5 rounded-xl border border-[#d3dbc3] dark:border-[#333d29] bg-white dark:bg-[#20261b] text-[#333d29] dark:text-[#f5f7f1] focus:outline-none cursor-pointer"
-            >
-              <option value="all">Semua Status</option>
-              <option value="active">Belum Selesai</option>
-              <option value="completed">Sudah Selesai</option>
-            </select>
+              onChange={(val) => setFilterStatus(val as typeof filterStatus)}
+              options={[
+                { value: "all", label: "Semua Status" },
+                { value: "active", label: "Belum Selesai" },
+                { value: "completed", label: "Sudah Selesai" },
+              ]}
+            />
           </div>
         </div>
       </div>
@@ -695,36 +699,31 @@ export function CalendarWorkspace({
               />
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                <select
+                <CustomSelect
+                  ariaLabel="Prioritas tugas kalender"
+                  variant="compact"
                   value={newPriority}
-                  onChange={(e) => setNewPriority(e.target.value as Task["priority"])}
-                  className="px-2 py-1.5 text-xs rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#161a12] text-[#333d29] dark:text-white focus:outline-none"
-                >
-                  <option value="urgent">🔴 Urgent</option>
-                  <option value="high">🟠 Tinggi</option>
-                  <option value="medium">🔵 Sedang</option>
-                  <option value="low">⚪ Rendah</option>
-                </select>
+                  onChange={(val) => setNewPriority(val as Task["priority"])}
+                  options={COMPACT_PRIORITY_OPTIONS}
+                />
 
-                <select
+                <CustomSelect
+                  ariaLabel="Kategori tugas kalender"
+                  variant="compact"
                   value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value)}
-                  className="px-2 py-1.5 text-xs rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#161a12] text-[#333d29] dark:text-white focus:outline-none"
-                >
-                  <option value="Semua Tugas">Semua Tugas</option>
-                  {categories.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setNewCategory}
+                  options={[
+                    { value: "Semua Tugas", label: "Semua Tugas" },
+                    ...categories.map((c) => ({ value: c, label: c })),
+                  ]}
+                />
 
-                <input
-                  type="time"
+                <CustomTimePicker
+                  ariaLabel="Jam tenggat waktu"
+                  alignRight
                   value={newDueTime}
-                  onChange={(e) => setNewDueTime(e.target.value)}
-                  title="Jam tenggat waktu"
-                  className="col-span-2 sm:col-span-1 px-2 py-1.5 text-xs rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#161a12] text-[#333d29] dark:text-white focus:outline-none"
+                  onChange={setNewDueTime}
+                  className="col-span-2 sm:col-span-1"
                 />
               </div>
 

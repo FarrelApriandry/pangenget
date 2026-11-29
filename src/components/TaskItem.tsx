@@ -17,6 +17,9 @@ import {
   Target,
 } from "lucide-react";
 import { getRepeatLabel } from "../utils/recurring";
+import { CustomSelect } from "./ui/CustomSelect";
+import { CustomDateTimePicker } from "./ui/CustomDateTimePicker";
+import { COMPACT_PRIORITY_OPTIONS, REPEAT_OPTIONS } from "./ui/taskSelectOptions";
 import {
   formatDueDateBadge,
   parseDateTimeInput,
@@ -173,16 +176,12 @@ export function TaskItem({
               <label className="block text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86] mb-1">
                 Prioritas
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Edit prioritas tugas"
                 value={editPriority}
-                onChange={(e) => setEditPriority(e.target.value)}
-                className="w-full px-2.5 py-1.5 lg:py-2 text-xs lg:text-sm rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#293121] text-[#333d29] dark:text-[#f5f7f1] focus:outline-none focus:ring-2 focus:ring-[#656d4a]"
-              >
-                <option value="urgent">🔴 Urgent</option>
-                <option value="high">🟠 Tinggi</option>
-                <option value="medium">🔵 Sedang</option>
-                <option value="low">⚪ Rendah</option>
-              </select>
+                onChange={setEditPriority}
+                options={COMPACT_PRIORITY_OPTIONS}
+              />
             </div>
 
             <div>
@@ -197,48 +196,40 @@ export function TaskItem({
                   + /kategori
                 </a>
               </div>
-              <select
+              <CustomSelect
+                ariaLabel="Edit kategori tugas"
                 value={editCategory || "Semua Tugas"}
-                onChange={(e) => setEditCategory(e.target.value)}
-                className="w-full px-2.5 py-1.5 lg:py-2 text-xs lg:text-sm rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#293121] text-[#333d29] dark:text-[#f5f7f1] focus:outline-none focus:ring-2 focus:ring-[#656d4a] cursor-pointer"
-              >
-                <option value="Semua Tugas">Semua Tugas (Default)</option>
-                {Array.from(new Set([...availableCategories, editCategory]))
-                  .filter((c) => c && c !== "Semua Tugas" && c !== "Umum" && c !== "all")
-                  .map((cat) => (
-                    <option key={cat} value={cat}>
-                      {cat}
-                    </option>
-                  ))}
-              </select>
+                onChange={setEditCategory}
+                options={[
+                  { value: "Semua Tugas", label: "Semua Tugas (Default)" },
+                  ...Array.from(new Set([...availableCategories, editCategory]))
+                    .filter((c) => c && c !== "Semua Tugas" && c !== "Umum" && c !== "all")
+                    .map((cat) => ({ value: cat, label: cat })),
+                ]}
+              />
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86] mb-1">
                 Ulangi (Rutin)
               </label>
-              <select
+              <CustomSelect
+                ariaLabel="Edit pengulangan tugas"
                 value={editRepeatType}
-                onChange={(e) => setEditRepeatType(e.target.value)}
-                className="w-full px-2.5 py-1.5 lg:py-2 text-xs lg:text-sm rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#293121] text-[#333d29] dark:text-[#f5f7f1] focus:outline-none focus:ring-2 focus:ring-[#656d4a] cursor-pointer"
-              >
-                <option value="none">Tidak Berulang</option>
-                <option value="daily">🔁 Setiap Hari (Harian)</option>
-                <option value="weekdays">💼 Hari Kerja (Senin–Jumat)</option>
-                <option value="weekly">📅 Setiap Minggu (Mingguan)</option>
-                <option value="monthly">🗓️ Setiap Bulan (Bulanan)</option>
-              </select>
+                onChange={setEditRepeatType}
+                options={REPEAT_OPTIONS}
+              />
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86] mb-1">
                 Tenggat Waktu (Tanggal &amp; Jam)
               </label>
-              <input
-                type="datetime-local"
+              <CustomDateTimePicker
+                ariaLabel="Edit tenggat waktu tugas"
+                alignRight
                 value={editDueDate}
-                onChange={(e) => setEditDueDate(e.target.value)}
-                className="w-full px-2.5 py-1.5 lg:py-2 text-xs lg:text-sm rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#293121] text-[#333d29] dark:text-[#f5f7f1] focus:outline-none focus:ring-2 focus:ring-[#656d4a]"
+                onChange={setEditDueDate}
               />
             </div>
           </div>
