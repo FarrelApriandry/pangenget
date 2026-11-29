@@ -1,8 +1,14 @@
 import { useState, useEffect } from "react";
 import { ThemeToggle } from "./ThemeToggle";
 import { UserButton } from "./UserButton";
-import { Flame, CheckCircle2, Clock, FolderKanban, Archive, Calendar } from "lucide-react";
+import { Flame, CheckCircle2, Clock, FolderKanban, Archive, Calendar, WifiOff, RefreshCw, CloudUpload } from "lucide-react";
 import { getStreakData } from "../utils/streak";
+import {
+  flushOfflineQueue,
+  initOfflineSyncListeners,
+  OFFLINE_STATE_EVENT,
+  type OfflineStatusDetail,
+} from "../lib/offlineQueue";
 
 interface NavbarProps {
   siteName?: string;
@@ -12,6 +18,11 @@ interface NavbarProps {
 export function Navbar({ siteName = "Pangenget", currentPath = "/" }: NavbarProps) {
   const [streak, setStreak] = useState(0);
   const [activePath, setActivePath] = useState(currentPath);
+  const [offlineState, setOfflineState] = useState<OfflineStatusDetail>({
+    isOnline: true,
+    pendingCount: 0,
+    isSyncing: false,
+  });
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -19,6 +30,18 @@ export function Navbar({ siteName = "Pangenget", currentPath = "/" }: NavbarProp
     }
     const s = getStreakData();
     setStreak(s.currentStreak);
+
+    const handleOfflineChange = (e: Event) => {
+      const detail = (e as CustomEvent<OfflineStatusDetail>).detail;
+      if (detail) setOfflineState(detail);
+    };
+
+    window.addEventListener(OFFLINE_STATE_EVENT, handleOfflineChange);
+    initOfflineSyncListeners();
+
+    return () => {
+      window.removeEventListener(OFFLINE_STATE_EVENT, handleOfflineChange);
+    };
   }, []);
 
   const navLinks = [
@@ -80,8 +103,52 @@ export function Navbar({ siteName = "Pangenget", currentPath = "/" }: NavbarProp
             })}
           </nav>
 
-          {/* Right Controls: Streak, Theme & User Account */}
+          {/* Right Controls: Offline Sync Pill, Streak, Theme & User Account */}
           <div className="flex items-center gap-1.5 sm:gap-2">
+            {(!offlineState.isOnline || offlineState.pendingCount > 0 || offlineState.isSyncing) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (offlineState.isOnline && !offlineState.isSyncing) {
+                    void flushOfflineQueue();
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors ${
+                  !offlineState.isOnline
+                    ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                    : offlineState.isSyncing
+                    ? "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800"
+                    : "bg-[#e8ecde] text-[#333d29] border-[#d3dbc3] hover:bg-[#d3dbc3] dark:bg-[#293121] dark:text-[#f5f7f1] dark:border-[#333d29] cursor-pointer"
+                }`}
+                title={
+                  !offlineState.isOnline
+                    ? "Mode offline aktif — perubahan disimpan lokal dan akan disinkronkan saat online"
+                    : offlineState.isSyncing
+                    ? "Menyinkronkan antrean offline..."
+                    : `${offlineState.pendingCount} perubahan tertunda — klik untuk sinkronkan sekarang`
+                }
+              >
+                {!offlineState.isOnline ? (
+                  <>
+                    <WifiOff size={12} />
+                    <span>
+                      Offline{offlineState.pendingCount > 0 ? ` • ${offlineState.pendingCount}` : ""}
+                    </span>
+                  </>
+                ) : offlineState.isSyncing ? (
+                  <>
+                    <RefreshCw size={12} className="animate-spin" />
+                    <span className="hidden sm:inline">Sinkronisasi...</span>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload size={12} />
+                    <span>Sync ({offlineState.pendingCount})</span>
+                  </>
+                )}
+              </button>
+            )}
+
             {streak > 0 && (
               <a
                 href="/riwayat"

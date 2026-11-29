@@ -1,6 +1,13 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import type { Task } from "../db/schema";
+import type { SubTask, Task } from "../db/schema";
 import { authFetch } from "../lib/auth";
+import {
+  fetchTasksWithFallback,
+  initOfflineSyncListeners,
+  resilientTaskMutation,
+  saveTasksSnapshot,
+  TASKS_SYNCED_EVENT,
+} from "../lib/offlineQueue";
 import { TaskItem } from "./TaskItem";
 import { TaskFilter, type FilterStatus } from "./TaskFilter";
 import { TaskStats } from "./TaskStats";
@@ -9,6 +16,8 @@ import { playCompletionSound, playPopSound } from "../utils/audio";
 import { parseNaturalLanguageTask, type ParsedTaskInput } from "../utils/nlpParser";
 import { fireTaskCompletionConfetti } from "../utils/confetti";
 import { getStreakData, recordTaskCompletionForStreak, type StreakData } from "../utils/streak";
+import { parseDateTimeInput, toDateTimeLocalValue } from "../utils/date";
+import { parseBulkTaskLines } from "../utils/taskExport";
 import {
   Plus,
   Loader2,
@@ -23,6 +32,9 @@ import {
   Mic,
   MicOff,
   Zap,
+  ListPlus,
+  Layers,
+  X,
 } from "lucide-react";
 
 interface TaskManagerProps {
@@ -46,6 +58,8 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
   const [newRepeatType, setNewRepeatType] = useState<"none" | "daily" | "weekdays" | "weekly" | "monthly">("none");
   const [newDueDate, setNewDueDate] = useState("");
   const [isExpanded, setIsExpanded] = useState(false);
+  const [isBulkMode, setIsBulkMode] = useState(false);
+  const [bulkText, setBulkText] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -140,23 +154,38 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [showShortcuts, isExpanded]);
 
-  // Multi-tenant Auth & Category Listener: reload tasks & categories whenever user logs in or out
+  // Multi-tenant Auth, Category & Offline Sync Listener
   useEffect(() => {
+    initOfflineSyncListeners();
+    if (initialTasks.length > 0) {
+      void saveTasksSnapshot(initialTasks);
+    } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+      void fetchTasksWithFallback().then((res) => {
+        if (res?.tasks) setTasks(res.tasks);
+      });
+    }
+
     const handleAuthChange = async () => {
       try {
-        const resTasks = await authFetch("/api/tasks");
-        const dataTasks = await resTasks.json();
-        if (dataTasks.success && Array.isArray(dataTasks.data)) {
-          setTasks(dataTasks.data);
+        const taskRes = await fetchTasksWithFallback();
+        if (taskRes?.tasks) {
+          setTasks(taskRes.tasks);
         }
 
         const resCats = await authFetch("/api/categories");
         const dataCats = await resCats.json();
         if (dataCats.success && Array.isArray(dataCats.data)) {
-          setDbCategories(dataCats.data.map((c: any) => c.name));
+          setDbCategories(dataCats.data.map((c: { name: string }) => c.name));
         }
       } catch (e) {
         console.error("Auth reload error:", e);
+      }
+    };
+
+    const handleTasksSynced = async () => {
+      const taskRes = await fetchTasksWithFallback();
+      if (taskRes?.tasks) {
+        setTasks(taskRes.tasks);
       }
     };
 
@@ -165,7 +194,7 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
         const resCats = await authFetch("/api/categories");
         const dataCats = await resCats.json();
         if (dataCats.success && Array.isArray(dataCats.data)) {
-          setDbCategories(dataCats.data.map((c: any) => c.name));
+          setDbCategories(dataCats.data.map((c: { name: string }) => c.name));
         }
       } catch (e) {
         console.error("Category reload error:", e);
@@ -174,16 +203,29 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
 
     window.addEventListener("pangenget:auth_change", handleAuthChange);
     window.addEventListener("pangenget:category_change", handleCategoryChange);
+    window.addEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
     return () => {
       window.removeEventListener("pangenget:auth_change", handleAuthChange);
       window.removeEventListener("pangenget:category_change", handleCategoryChange);
+      window.removeEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
     };
   }, []);
+
+  // Keep offline task snapshot up to date when task list changes
+  useEffect(() => {
+    if (tasks.length > 0) {
+      void saveTasksSnapshot(tasks);
+    }
+  }, [tasks]);
 
   // Feature 1: Realtime NLP Parser
   const parsedNLP: ParsedTaskInput = useMemo(() => {
     return parseNaturalLanguageTask(newTitle);
   }, [newTitle]);
+
+  const bulkCandidates = useMemo(() => {
+    return parseBulkTaskLines(bulkText);
+  }, [bulkText]);
 
   // Feature 6: Voice Input Handler
   const toggleVoiceInput = () => {
@@ -374,7 +416,7 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     const finalTitle = parsedNLP.cleanTitle || newTitle.trim();
     const finalPriority = parsedNLP.priority || newPriority;
     const finalCategory = parsedNLP.category || (newCategory && newCategory !== "Semua Tugas" && newCategory.trim() ? newCategory.trim() : "Semua Tugas");
-    const finalDueDate = parsedNLP.dueDate || (newDueDate ? new Date(newDueDate) : null);
+    const finalDueDate = parsedNLP.dueDate || (newDueDate ? parseDateTimeInput(newDueDate) : null);
 
     const payload = {
       title: finalTitle,
@@ -410,21 +452,172 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     setIsExpanded(false);
 
     try {
-      const res = await authFetch("/api/tasks", {
+      const res = await resilientTaskMutation<{ data?: Task }>("/api/tasks", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: payload,
+        tempId,
       });
 
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Gagal membuat tugas.");
+        throw new Error(res.error || "Gagal membuat tugas.");
       }
 
-      setTasks((prev) => prev.map((t) => (t.id === tempId ? data.data : t)));
+      if (!res.offlineQueued && res.data?.data) {
+        const created = res.data.data;
+        setTasks((prev) => prev.map((t) => (t.id === tempId ? created : t)));
+      }
       playPopSound(soundEnabled);
-    } catch (err: any) {
-      setErrorMessage(err.message || "Terjadi kesalahan saat menambahkan tugas.");
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Terjadi kesalahan saat menambahkan tugas.");
+      setTasks((prev) => prev.filter((t) => t.id !== tempId));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Detect multi-line paste in single-line quick capture -> switch to Bulk Capture
+  const handleTitlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData.getData("text");
+    if (!pasted || !pasted.includes("\n")) return;
+    const candidates = parseBulkTaskLines(pasted);
+    if (candidates.length >= 2) {
+      e.preventDefault();
+      setBulkText((prev) => (prev.trim() ? `${prev.trim()}\n${pasted}` : pasted));
+      setIsBulkMode(true);
+    }
+  };
+
+  // Bulk Capture: create multiple tasks in one shot
+  const handleBulkCreateTasks = async () => {
+    if (bulkCandidates.length === 0 || isSubmitting) return;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+
+    const fallbackCategory =
+      newCategory && newCategory !== "Semua Tugas" && newCategory.trim()
+        ? newCategory.trim()
+        : "Semua Tugas";
+    const fallbackDueDate = newDueDate ? parseDateTimeInput(newDueDate) : null;
+
+    const prepared = bulkCandidates.map((item, idx) => {
+      const tempId = `temp-bulk-${Date.now()}-${idx}`;
+      const payload = {
+        title: item.parsed.cleanTitle,
+        description: null,
+        priority: item.parsed.priority || newPriority,
+        category: item.parsed.category || fallbackCategory,
+        repeatType: newRepeatType,
+        dueDate: item.parsed.dueDate || fallbackDueDate,
+        isPinned: false,
+        subtasks: [] as SubTask[],
+      };
+      const optimistic: Task = {
+        id: tempId,
+        userId: null,
+        ...payload,
+        isCompleted: false,
+        completedAt: null,
+        telegramReminded24h: false,
+        telegramReminded1h: false,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      return { tempId, payload, optimistic };
+    });
+
+    setTasks((prev) => [...prepared.map((p) => p.optimistic), ...prev]);
+    setBulkText("");
+    setIsBulkMode(false);
+    playPopSound(soundEnabled);
+
+    try {
+      for (const item of prepared) {
+        const res = await resilientTaskMutation<{ data?: Task }>("/api/tasks", {
+          method: "POST",
+          body: item.payload,
+          tempId: item.tempId,
+        });
+        if (!res.ok) {
+          throw new Error(res.error || "Sebagian tugas gagal dibuat.");
+        }
+        if (!res.offlineQueued && res.data?.data) {
+          const created = res.data.data;
+          setTasks((prev) => prev.map((t) => (t.id === item.tempId ? created : t)));
+        }
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Gagal membuat tugas bulk.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Bulk Capture: first line as main task, remaining lines as subtasks
+  const handleBulkAsSubtasks = async () => {
+    if (bulkCandidates.length < 2 || isSubmitting) return;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+
+    const [first, ...rest] = bulkCandidates;
+    if (!first) {
+      setIsSubmitting(false);
+      return;
+    }
+
+    const fallbackCategory =
+      newCategory && newCategory !== "Semua Tugas" && newCategory.trim()
+        ? newCategory.trim()
+        : "Semua Tugas";
+    const fallbackDueDate = newDueDate ? parseDateTimeInput(newDueDate) : null;
+
+    const subtasks: SubTask[] = rest.map((line, idx) => ({
+      id: `sub-${Date.now()}-${idx}`,
+      title: line.parsed.cleanTitle,
+      isCompleted: false,
+    }));
+
+    const payload = {
+      title: first.parsed.cleanTitle,
+      description: newDescription.trim() || null,
+      priority: first.parsed.priority || newPriority,
+      category: first.parsed.category || fallbackCategory,
+      repeatType: newRepeatType,
+      dueDate: first.parsed.dueDate || fallbackDueDate,
+      isPinned: false,
+      subtasks,
+    };
+
+    const tempId = `temp-bulk-sub-${Date.now()}`;
+    const optimistic: Task = {
+      id: tempId,
+      userId: null,
+      ...payload,
+      isCompleted: false,
+      completedAt: null,
+      telegramReminded24h: false,
+      telegramReminded1h: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    setTasks((prev) => [optimistic, ...prev]);
+    setBulkText("");
+    setIsBulkMode(false);
+    playPopSound(soundEnabled);
+
+    try {
+      const res = await resilientTaskMutation<{ data?: Task }>("/api/tasks", {
+        method: "POST",
+        body: payload,
+        tempId,
+      });
+      if (!res.ok) throw new Error(res.error || "Gagal membuat tugas dengan subtugas.");
+      if (!res.offlineQueued && res.data?.data) {
+        const created = res.data.data;
+        setTasks((prev) => prev.map((t) => (t.id === tempId ? created : t)));
+      }
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Gagal membuat tugas dengan subtugas.");
       setTasks((prev) => prev.filter((t) => t.id !== tempId));
     } finally {
       setIsSubmitting(false);
@@ -457,17 +650,16 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     );
 
     try {
-      const res = await authFetch(`/api/tasks/${id}`, {
+      const res = await resilientTaskMutation<{ nextTask?: Task }>(`/api/tasks/${id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isCompleted: next }),
+        body: { isCompleted: next },
       });
-      if (!res.ok) throw new Error("Gagal memperbarui status tugas.");
-      const json = await res.json();
-      if (json.success && json.nextTask) {
-        setTasks((prev) => [json.nextTask, ...prev]);
+      if (!res.ok) throw new Error(res.error || "Gagal memperbarui status tugas.");
+      if (!res.offlineQueued && res.data?.nextTask) {
+        const nextTask = res.data.nextTask;
+        setTasks((prev) => [nextTask, ...prev]);
       }
-    } catch (err) {
+    } catch {
       setTasks((prev) =>
         prev.map((t) =>
           t.id === id ? { ...t, isCompleted: current } : t
@@ -484,13 +676,12 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     );
 
     try {
-      const res = await authFetch(`/api/tasks/${id}`, {
+      const res = await resilientTaskMutation(`/api/tasks/${id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isPinned: next }),
+        body: { isPinned: next },
       });
-      if (!res.ok) throw new Error("Gagal menyematkan tugas.");
-    } catch (err) {
+      if (!res.ok) throw new Error(res.error || "Gagal menyematkan tugas.");
+    } catch {
       setTasks((prev) =>
         prev.map((t) => (t.id === id ? { ...t, isPinned: current } : t))
       );
@@ -511,9 +702,9 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     setTasks((prev) => prev.filter((t) => t.id !== id));
 
     try {
-      const res = await authFetch(`/api/tasks/${id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error("Gagal menghapus tugas.");
-    } catch (err) {
+      const res = await resilientTaskMutation(`/api/tasks/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(res.error || "Gagal menghapus tugas.");
+    } catch {
       setTasks((prev) => [target, ...prev]);
       setUndoTask(null);
     }
@@ -526,22 +717,28 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     setUndoTask(null);
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
 
-    setTasks((prev) => [taskToRestore, ...prev]);
+    const tempId = `temp-restore-${Date.now()}`;
+    setTasks((prev) => [{ ...taskToRestore, id: tempId }, ...prev]);
 
     try {
-      await authFetch("/api/tasks", {
+      const res = await resilientTaskMutation<{ data?: Task }>("/api/tasks", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        tempId,
+        body: {
           title: taskToRestore.title,
           description: taskToRestore.description,
           priority: taskToRestore.priority,
           category: taskToRestore.category,
+          repeatType: taskToRestore.repeatType,
           dueDate: taskToRestore.dueDate,
           isPinned: taskToRestore.isPinned,
           subtasks: taskToRestore.subtasks || [],
-        }),
+        },
       });
+      if (res.ok && !res.offlineQueued && res.data?.data) {
+        const restored = res.data.data;
+        setTasks((prev) => prev.map((t) => (t.id === tempId ? restored : t)));
+      }
     } catch (err) {
       console.error(err);
     }
@@ -554,14 +751,15 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     );
 
     try {
-      const res = await authFetch(`/api/tasks/${id}`, {
+      const res = await resilientTaskMutation<{ data?: Task }>(`/api/tasks/${id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(updates),
+        body: updates,
       });
-      if (!res.ok) throw new Error("Gagal memperbarui data tugas.");
-      const data = await res.json();
-      setTasks((prev) => prev.map((t) => (t.id === id ? data.data : t)));
+      if (!res.ok) throw new Error(res.error || "Gagal memperbarui data tugas.");
+      if (!res.offlineQueued && res.data?.data) {
+        const updated = res.data.data;
+        setTasks((prev) => prev.map((t) => (t.id === id ? updated : t)));
+      }
     } catch (err) {
       console.error(err);
     }
@@ -577,13 +775,12 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
     setTasks((prev) => prev.filter((t) => !t.isCompleted));
 
     try {
-      const res = await authFetch("/api/tasks", {
+      const res = await resilientTaskMutation("/api/tasks", {
         method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear_completed" }),
+        body: { action: "clear_completed" },
       });
-      if (!res.ok) throw new Error("Gagal membersihkan tugas selesai.");
-    } catch (err) {
+      if (!res.ok) throw new Error(res.error || "Gagal membersihkan tugas selesai.");
+    } catch {
       setTasks(prevTasks);
       alert("Gagal membersihkan tugas selesai.");
     } finally {
@@ -666,10 +863,30 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
               type="text"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
+              onPaste={handleTitlePaste}
               onFocus={() => setIsExpanded(true)}
               placeholder="Tambahkan tugas... Contoh: Rapat tim besok jam 10 !urgent #kerja"
               className="flex-1 text-sm sm:text-base lg:text-lg py-1 lg:py-2 bg-transparent text-[#333d29] dark:text-[#f5f7f1] placeholder-[#414833]/50 dark:placeholder-[#a4ac86]/50 focus:outline-none"
             />
+
+            {/* Bulk Capture Mode Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsBulkMode((prev) => !prev);
+                if (!isBulkMode && newTitle.trim() && !bulkText.trim()) {
+                  setBulkText(newTitle.trim());
+                }
+              }}
+              className={`p-2 lg:p-2.5 rounded-xl transition-all press-scale cursor-pointer ${
+                isBulkMode
+                  ? "bg-[#333d29] text-[#f5f7f1]"
+                  : "text-[#656d4a] hover:text-[#333d29] dark:text-[#a4ac86] dark:hover:text-white hover:bg-[#e8ecde]/60 dark:hover:bg-[#293121]"
+              }`}
+              title="Bulk Capture (tempel atau ketik banyak tugas sekaligus)"
+            >
+              <ListPlus size={18} />
+            </button>
 
             {/* Feature 6: Voice Input Button */}
             {speechSupported && (
@@ -700,6 +917,88 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
               <span>Tambah</span>
             </button>
           </div>
+
+          {/* Bulk Capture Multi-line Panel */}
+          {isBulkMode && (
+            <div className="p-3.5 rounded-xl border border-[#d3dbc3] dark:border-[#333d29] bg-[#f7f8f4] dark:bg-[#161a12]/80 space-y-3 animate-fade-in">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#333d29] dark:text-[#f5f7f1]">
+                  <ListPlus size={14} className="text-[#656d4a] dark:text-[#a4ac86]" />
+                  <span>Bulk Capture — Banyak Tugas Sekaligus</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsBulkMode(false)}
+                  className="p-1 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
+                  title="Tutup Bulk Capture"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              <textarea
+                value={bulkText}
+                onChange={(e) => setBulkText(e.target.value)}
+                rows={4}
+                placeholder={"Tempel atau tulis beberapa baris tugas (mendukung !urgent, #kategori, besok jam 15:00):\n- [ ] Setup database !urgent #dev\n- [ ] Review PR besok jam 17:00"}
+                className="w-full px-3 py-2 rounded-xl border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#20261b] text-xs sm:text-sm text-[#333d29] dark:text-[#f5f7f1] placeholder-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#656d4a]/40 font-mono"
+              />
+
+              {bulkCandidates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#414833] dark:text-[#d3dbc3]">
+                  <span className="font-semibold text-[#656d4a] dark:text-[#a4ac86]">
+                    {bulkCandidates.length} baris siap dibuat:
+                  </span>
+                  {bulkCandidates.slice(0, 4).map((c, idx) => (
+                    <span
+                      key={idx}
+                      className="px-2 py-0.5 rounded-md bg-white dark:bg-[#20261b] border border-[#d5dcce] dark:border-[#333d29] truncate max-w-[180px]"
+                    >
+                      {c.parsed.cleanTitle}
+                    </span>
+                  ))}
+                  {bulkCandidates.length > 4 && (
+                    <span className="text-neutral-400">+{bulkCandidates.length - 4} lainnya</span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkText("");
+                    setIsBulkMode(false);
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 cursor-pointer"
+                >
+                  Batal
+                </button>
+
+                {bulkCandidates.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={handleBulkAsSubtasks}
+                    disabled={isSubmitting}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#e8ecde] hover:bg-[#d3dbc3] dark:bg-[#293121] dark:hover:bg-[#333d29] text-[#333d29] dark:text-[#f5f7f1] border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale disabled:opacity-50 cursor-pointer"
+                  >
+                    <Layers size={13} />
+                    <span>1 Tugas + {bulkCandidates.length - 1} Subtugas</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleBulkCreateTasks}
+                  disabled={bulkCandidates.length === 0 || isSubmitting}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[#333d29] hover:bg-[#414833] text-[#f5f7f1] transition-colors press-scale disabled:opacity-40 cursor-pointer"
+                >
+                  <Plus size={13} />
+                  <span>Buat {bulkCandidates.length} Tugas</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Feature 6: Listening banner */}
           {isListening && (
@@ -810,16 +1109,27 @@ export function TaskManager({ initialTasks = [], initialCategories = [] }: TaskM
                   </select>
                 </div>
 
-                {/* Due Date */}
+                {/* Due Date & Time */}
                 <div>
-                  <label className="block text-[11px] sm:text-xs lg:text-xs font-semibold text-neutral-500 dark:text-neutral-400 mb-1">
-                    Tenggat Waktu {parsedNLP.dueDate && "(ditimpa teks)"}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] sm:text-xs lg:text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                      Tenggat Waktu {parsedNLP.dueDate && "(ditimpa teks)"}
+                    </label>
+                    {!parsedNLP.dueDate && newDueDate && (
+                      <button
+                        type="button"
+                        onClick={() => setNewDueDate("")}
+                        className="text-[10px] text-neutral-400 hover:text-rose-500 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
                   <input
-                    type="date"
+                    type="datetime-local"
                     value={
                       parsedNLP.dueDate
-                        ? parsedNLP.dueDate.toISOString().slice(0, 10)
+                        ? toDateTimeLocalValue(parsedNLP.dueDate)
                         : newDueDate
                     }
                     onChange={(e) => setNewDueDate(e.target.value)}

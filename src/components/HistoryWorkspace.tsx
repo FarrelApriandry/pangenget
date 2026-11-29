@@ -1,9 +1,21 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { Task } from "../db/schema";
-import { authFetch } from "../lib/auth";
 import { TaskItem } from "./TaskItem";
-import { Archive, Trash2, Copy, Check, Flame, Sparkles } from "lucide-react";
+import { Archive, Trash2, Copy, Check, Flame, Sparkles, FileText, FileJson, Upload, Loader2 } from "lucide-react";
 import { getStreakData } from "../utils/streak";
+import {
+  downloadTextFile,
+  exportTasksToJson,
+  exportTasksToMarkdown,
+  parseImportedTasksJson,
+} from "../utils/taskExport";
+import {
+  fetchTasksWithFallback,
+  initOfflineSyncListeners,
+  resilientTaskMutation,
+  saveTasksSnapshot,
+  TASKS_SYNCED_EVENT,
+} from "../lib/offlineQueue";
 
 interface HistoryWorkspaceProps {
   initialTasks: Task[];
@@ -13,23 +25,32 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
   const [tasks, setTasks] = useState<Task[]>(initialTasks);
   const [copied, setCopied] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
+  const [isImporting, setIsImporting] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
-  // Auth reload listener
+  // Sync on auth change & offline queue flush
   useEffect(() => {
-    const handleAuthChange = async () => {
-      try {
-        const res = await authFetch("/api/tasks");
-        const data = await res.json();
-        if (data.success && Array.isArray(data.data)) {
-          setTasks(data.data);
-        }
-      } catch (e) {
-        console.error("Auth reload tasks error:", e);
-      }
+    initOfflineSyncListeners();
+    if (initialTasks.length > 0) {
+      void saveTasksSnapshot(initialTasks);
+    } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+      void fetchTasksWithFallback().then((res) => {
+        if (res?.tasks) setTasks(res.tasks);
+      });
+    }
+
+    const reloadTasks = async () => {
+      const res = await fetchTasksWithFallback();
+      if (res?.tasks) setTasks(res.tasks);
     };
 
-    window.addEventListener("pangenget:auth_change", handleAuthChange);
-    return () => window.removeEventListener("pangenget:auth_change", handleAuthChange);
+    window.addEventListener("pangenget:auth_change", reloadTasks);
+    window.addEventListener(TASKS_SYNCED_EVENT, reloadTasks);
+    return () => {
+      window.removeEventListener("pangenget:auth_change", reloadTasks);
+      window.removeEventListener(TASKS_SYNCED_EVENT, reloadTasks);
+    };
   }, []);
 
   const completedTasks = tasks.filter((t) => t.isCompleted);
@@ -78,16 +99,95 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
     setTasks((prev) => prev.filter((t) => !t.isCompleted));
 
     try {
-      await authFetch("/api/tasks", {
+      const res = await resilientTaskMutation("/api/tasks", {
         method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear_completed" }),
+        body: { action: "clear_completed" },
       });
+      if (!res.ok) throw new Error(res.error);
     } catch {
       // Revert if error
       setTasks(initialTasks);
     } finally {
       setIsClearing(false);
+    }
+  };
+
+  const handleExportMarkdown = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const md = exportTasksToMarkdown(tasks, "Pangenget — Arsip & Daftar Tugas");
+    downloadTextFile(`pangenget-riwayat-${dateStamp}.md`, md, "text/markdown;charset=utf-8");
+  };
+
+  const handleExportJson = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const json = exportTasksToJson(tasks);
+    downloadTextFile(`pangenget-backup-${dateStamp}.json`, json, "application/json;charset=utf-8");
+  };
+
+  const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setIsImporting(true);
+    setImportFeedback(null);
+
+    try {
+      const raw = await file.text();
+      const importedItems = parseImportedTasksJson(raw);
+      let importedCount = 0;
+      const createdTasks: Task[] = [];
+
+      for (const item of importedItems) {
+        const tempId = `temp-import-${Date.now()}-${importedCount}`;
+        const res = await resilientTaskMutation<{ data?: Task }>("/api/tasks", {
+          method: "POST",
+          body: item,
+          tempId,
+        });
+
+        if (res.ok) {
+          importedCount++;
+          if (res.data?.data) {
+            createdTasks.push(res.data.data);
+          } else {
+            createdTasks.push({
+              id: tempId,
+              userId: null,
+              title: item.title,
+              description: item.description ?? null,
+              isCompleted: Boolean(item.isCompleted),
+              isPinned: Boolean(item.isPinned),
+              priority: item.priority || "medium",
+              category: item.category || "Semua Tugas",
+              repeatType: item.repeatType || "none",
+              subtasks: item.subtasks || [],
+              dueDate: item.dueDate ?? null,
+              completedAt: item.isCompleted ? new Date() : null,
+              telegramReminded24h: false,
+              telegramReminded1h: false,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            });
+          }
+        }
+      }
+
+      if (createdTasks.length > 0) {
+        setTasks((prev) => [...createdTasks, ...prev]);
+      }
+
+      setImportFeedback({
+        type: "success",
+        message: `${importedCount} tugas berhasil diimpor dari ${file.name}.`,
+      });
+    } catch (err) {
+      setImportFeedback({
+        type: "error",
+        message: err instanceof Error ? err.message : "Gagal mengimpor file JSON.",
+      });
+    } finally {
+      setIsImporting(false);
     }
   };
 
@@ -97,26 +197,24 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
       prev.map((t) => (t.id === id ? { ...t, isCompleted: false, completedAt: null } : t))
     );
 
-    await authFetch(`/api/tasks/${id}`, {
+    await resilientTaskMutation(`/api/tasks/${id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isCompleted: false }),
+      body: { isCompleted: false },
     });
   };
 
   const handleDeleteTask = async (id: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== id));
-    await authFetch(`/api/tasks/${id}`, { method: "DELETE" });
+    await resilientTaskMutation(`/api/tasks/${id}`, { method: "DELETE" });
   };
 
   const handleUpdateTask = async (id: string, updates: Partial<Task>) => {
     setTasks((prev) =>
       prev.map((t) => (t.id === id ? { ...t, ...updates } : t))
     );
-    await authFetch(`/api/tasks/${id}`, {
+    await resilientTaskMutation(`/api/tasks/${id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(updates),
+      body: updates,
     });
   };
 
@@ -154,7 +252,7 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap">
           <button
             type="button"
             onClick={handleCopyStandup}
@@ -173,12 +271,52 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={handleExportMarkdown}
+            disabled={tasks.length === 0}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl bg-[#e8ecde]/70 hover:bg-[#d3dbc3] dark:bg-[#293121] dark:hover:bg-[#333d29] text-[#333d29] dark:text-[#f5f7f1] border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale disabled:opacity-40 cursor-pointer"
+            title="Unduh semua tugas sebagai Markdown (.md)"
+          >
+            <FileText size={14} />
+            <span>Export .MD</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportJson}
+            disabled={tasks.length === 0}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl bg-[#e8ecde]/70 hover:bg-[#d3dbc3] dark:bg-[#293121] dark:hover:bg-[#333d29] text-[#333d29] dark:text-[#f5f7f1] border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale disabled:opacity-40 cursor-pointer"
+            title="Unduh backup tugas sebagai JSON (.json)"
+          >
+            <FileJson size={14} />
+            <span>Backup .JSON</span>
+          </button>
+
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportJsonFile}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            disabled={isImporting}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl bg-white hover:bg-[#e8ecde]/60 dark:bg-[#161a12] dark:hover:bg-[#293121] text-[#333d29] dark:text-[#f5f7f1] border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale disabled:opacity-50 cursor-pointer"
+            title="Impor atau pulihkan tugas dari file backup JSON"
+          >
+            {isImporting ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+            <span>{isImporting ? "Mengimpor..." : "Impor .JSON"}</span>
+          </button>
+
           {completedTasks.length > 0 && (
             <button
               type="button"
               onClick={handleClearCompleted}
               disabled={isClearing}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-600 dark:text-rose-300 transition-colors press-scale disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-600 dark:text-rose-300 transition-colors press-scale disabled:opacity-50 cursor-pointer"
             >
               <Trash2 size={14} />
               <span>{isClearing ? "Membersihkan..." : "Bersihkan Semua"}</span>
@@ -186,6 +324,18 @@ export function HistoryWorkspace({ initialTasks }: HistoryWorkspaceProps) {
           )}
         </div>
       </div>
+
+      {importFeedback && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs font-medium ${
+            importFeedback.type === "success"
+              ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+              : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"
+          }`}
+        >
+          {importFeedback.message}
+        </div>
+      )}
 
       {/* Completed Tasks List */}
       <div className="space-y-2.5">

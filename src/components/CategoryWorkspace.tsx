@@ -1,6 +1,13 @@
 import { useState, useEffect, useMemo } from "react";
 import type { Task } from "../db/schema";
 import { authFetch } from "../lib/auth";
+import {
+  fetchTasksWithFallback,
+  initOfflineSyncListeners,
+  resilientTaskMutation,
+  saveTasksSnapshot,
+  TASKS_SYNCED_EVENT,
+} from "../lib/offlineQueue";
 import { TaskItem } from "./TaskItem";
 import { FolderKanban, Plus, CheckCircle2, Trash2, Loader2, FolderPlus } from "lucide-react";
 import { playPopSound } from "../utils/audio";
@@ -40,14 +47,22 @@ export function CategoryWorkspace({ initialTasks, initialCategories = [] }: Cate
     return () => window.removeEventListener("pangenget:category_change", loadCategories);
   }, []);
 
-  // Auth reload listener
+  // Auth & offline sync listener
   useEffect(() => {
+    initOfflineSyncListeners();
+    if (initialTasks.length > 0) {
+      void saveTasksSnapshot(initialTasks);
+    } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+      void fetchTasksWithFallback().then((res) => {
+        if (res?.tasks) setTasks(res.tasks);
+      });
+    }
+
     const handleAuthChange = async () => {
       try {
-        const res = await authFetch("/api/tasks");
-        const data = await res.json();
-        if (data.success && Array.isArray(data.data)) {
-          setTasks(data.data);
+        const taskRes = await fetchTasksWithFallback();
+        if (taskRes?.tasks) {
+          setTasks(taskRes.tasks);
         }
         await loadCategories();
       } catch (e) {
@@ -55,8 +70,17 @@ export function CategoryWorkspace({ initialTasks, initialCategories = [] }: Cate
       }
     };
 
+    const handleTasksSynced = async () => {
+      const taskRes = await fetchTasksWithFallback();
+      if (taskRes?.tasks) setTasks(taskRes.tasks);
+    };
+
     window.addEventListener("pangenget:auth_change", handleAuthChange);
-    return () => window.removeEventListener("pangenget:auth_change", handleAuthChange);
+    window.addEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
+    return () => {
+      window.removeEventListener("pangenget:auth_change", handleAuthChange);
+      window.removeEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
+    };
   }, []);
 
   // Combined unique category list (excluding 'all', 'Semua Tugas', 'Umum')
@@ -170,10 +194,9 @@ export function CategoryWorkspace({ initialTasks, initialCategories = [] }: Cate
     setTasks((prev) =>
       prev.map((t) => (t.id === id ? { ...t, isCompleted: next } : t))
     );
-    await authFetch(`/api/tasks/${id}`, {
+    await resilientTaskMutation(`/api/tasks/${id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isCompleted: next }),
+      body: { isCompleted: next },
     });
   };
 
@@ -182,26 +205,24 @@ export function CategoryWorkspace({ initialTasks, initialCategories = [] }: Cate
     setTasks((prev) =>
       prev.map((t) => (t.id === id ? { ...t, isPinned: next } : t))
     );
-    await authFetch(`/api/tasks/${id}`, {
+    await resilientTaskMutation(`/api/tasks/${id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isPinned: next }),
+      body: { isPinned: next },
     });
   };
 
   const handleDeleteTask = async (id: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== id));
-    await authFetch(`/api/tasks/${id}`, { method: "DELETE" });
+    await resilientTaskMutation(`/api/tasks/${id}`, { method: "DELETE" });
   };
 
   const handleUpdateTask = async (id: string, updates: Partial<Task>) => {
     setTasks((prev) =>
       prev.map((t) => (t.id === id ? { ...t, ...updates } : t))
     );
-    await authFetch(`/api/tasks/${id}`, {
+    await resilientTaskMutation(`/api/tasks/${id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(updates),
+      body: updates,
     });
   };
 
@@ -241,13 +262,16 @@ export function CategoryWorkspace({ initialTasks, initialCategories = [] }: Cate
     playPopSound(true);
 
     try {
-      const res = await authFetch("/api/tasks", {
+      const res = await resilientTaskMutation<{ data?: Task }>("/api/tasks", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: payload,
+        tempId,
       });
-      const data = await res.json();
-      setTasks((prev) => prev.map((t) => (t.id === tempId ? data.data : t)));
+      if (!res.ok) throw new Error(res.error);
+      if (!res.offlineQueued && res.data?.data) {
+        const created = res.data.data;
+        setTasks((prev) => prev.map((t) => (t.id === tempId ? created : t)));
+      }
     } catch {
       setTasks((prev) => prev.filter((t) => t.id !== tempId));
     }

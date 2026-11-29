@@ -2,6 +2,13 @@ import { useState, useEffect, useMemo } from "react";
 import type { Task } from "../db/schema";
 import { authFetch } from "../lib/auth";
 import {
+  fetchTasksWithFallback,
+  initOfflineSyncListeners,
+  resilientTaskMutation,
+  saveTasksSnapshot,
+  TASKS_SYNCED_EVENT,
+} from "../lib/offlineQueue";
+import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +19,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { playCompletionSound, playPopSound } from "../utils/audio";
+import { formatTimeShort } from "../utils/date";
 
 interface CalendarWorkspaceProps {
   initialTasks: Task[];
@@ -58,27 +66,41 @@ export function CalendarWorkspace({
   const [newTitle, setNewTitle] = useState("");
   const [newPriority, setNewPriority] = useState<"low" | "medium" | "high" | "urgent">("medium");
   const [newCategory, setNewCategory] = useState("Semua Tugas");
+  const [newDueTime, setNewDueTime] = useState("23:59");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Sync tasks on auth change
+  // Sync tasks on auth change & offline queue flush
   useEffect(() => {
+    initOfflineSyncListeners();
+    if (initialTasks.length > 0) {
+      void saveTasksSnapshot(initialTasks);
+    } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+      void fetchTasksWithFallback().then((res) => {
+        if (res?.tasks) setTasks(res.tasks);
+      });
+    }
+
     const handleAuthChange = async () => {
       try {
-        const res = await authFetch("/api/tasks");
-        const json = await res.json();
-        if (json.success && Array.isArray(json.data)) {
-          setTasks(json.data);
+        const taskRes = await fetchTasksWithFallback();
+        if (taskRes?.tasks) {
+          setTasks(taskRes.tasks);
         }
 
         const resCat = await authFetch("/api/categories");
         const jsonCat = await resCat.json();
         if (jsonCat.success && Array.isArray(jsonCat.data)) {
-          setCategories(jsonCat.data.map((c: any) => c.name));
+          setCategories(jsonCat.data.map((c: { name: string }) => c.name));
         }
       } catch (err) {
         console.error("Auth sync error:", err);
       }
+    };
+
+    const handleTasksSynced = async () => {
+      const taskRes = await fetchTasksWithFallback();
+      if (taskRes?.tasks) setTasks(taskRes.tasks);
     };
 
     const handleCategoryChange = async () => {
@@ -86,7 +108,7 @@ export function CalendarWorkspace({
         const resCat = await authFetch("/api/categories");
         const jsonCat = await resCat.json();
         if (jsonCat.success && Array.isArray(jsonCat.data)) {
-          setCategories(jsonCat.data.map((c: any) => c.name));
+          setCategories(jsonCat.data.map((c: { name: string }) => c.name));
         }
       } catch (err) {
         console.error("Category sync error:", err);
@@ -95,9 +117,11 @@ export function CalendarWorkspace({
 
     window.addEventListener("pangenget:auth_change", handleAuthChange);
     window.addEventListener("pangenget:category_change", handleCategoryChange);
+    window.addEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
     return () => {
       window.removeEventListener("pangenget:auth_change", handleAuthChange);
       window.removeEventListener("pangenget:category_change", handleCategoryChange);
+      window.removeEventListener(TASKS_SYNCED_EVENT, handleTasksSynced);
     };
   }, []);
 
@@ -248,10 +272,9 @@ export function CalendarWorkspace({
     );
 
     try {
-      await authFetch(`/api/tasks/${id}`, {
+      await resilientTaskMutation(`/api/tasks/${id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isCompleted: next }),
+        body: { isCompleted: next },
       });
     } catch (err) {
       console.error("Gagal toggle status:", err);
@@ -268,10 +291,9 @@ export function CalendarWorkspace({
     );
 
     try {
-      await authFetch(`/api/tasks/${id}`, {
+      await resilientTaskMutation(`/api/tasks/${id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isPinned: next }),
+        body: { isPinned: next },
       });
     } catch (err) {
       console.error("Gagal toggle pin:", err);
@@ -286,7 +308,7 @@ export function CalendarWorkspace({
     setTasks((prev) => prev.filter((t) => t.id !== id));
 
     try {
-      await authFetch(`/api/tasks/${id}`, { method: "DELETE" });
+      await resilientTaskMutation(`/api/tasks/${id}`, { method: "DELETE" });
     } catch (err) {
       console.error("Gagal menghapus tugas:", err);
     }
@@ -300,9 +322,17 @@ export function CalendarWorkspace({
     setIsSubmitting(true);
     setErrorMessage(null);
 
-    // Set due date to 23:59:59 of selectedDate
+    // Combine selectedDate with chosen local time (HH:mm)
+    const [hoursStr, minsStr] = (newDueTime || "23:59").split(":");
+    const hours = Number(hoursStr);
+    const mins = Number(minsStr);
     const due = new Date(selectedDate);
-    due.setHours(23, 59, 59, 999);
+    due.setHours(
+      Number.isFinite(hours) ? hours : 23,
+      Number.isFinite(mins) ? mins : 59,
+      0,
+      0
+    );
 
     const payload = {
       title: newTitle.trim(),
@@ -332,21 +362,23 @@ export function CalendarWorkspace({
     setNewTitle("");
 
     try {
-      const res = await authFetch("/api/tasks", {
+      const res = await resilientTaskMutation<{ data?: Task }>("/api/tasks", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: payload,
+        tempId,
       });
 
-      const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Gagal membuat tugas.");
+        throw new Error(res.error || "Gagal membuat tugas.");
       }
 
-      setTasks((prev) => prev.map((t) => (t.id === tempId ? data.data : t)));
+      if (!res.offlineQueued && res.data?.data) {
+        const created = res.data.data;
+        setTasks((prev) => prev.map((t) => (t.id === tempId ? created : t)));
+      }
       playPopSound(true);
-    } catch (err: any) {
-      setErrorMessage(err.message || "Gagal menambahkan tugas.");
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : "Gagal menambahkan tugas.");
       setTasks((prev) => prev.filter((t) => t.id !== tempId));
     } finally {
       setIsSubmitting(false);
@@ -662,10 +694,10 @@ export function CalendarWorkspace({
                 required
               />
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 <select
                   value={newPriority}
-                  onChange={(e) => setNewPriority(e.target.value as any)}
+                  onChange={(e) => setNewPriority(e.target.value as Task["priority"])}
                   className="px-2 py-1.5 text-xs rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#161a12] text-[#333d29] dark:text-white focus:outline-none"
                 >
                   <option value="urgent">🔴 Urgent</option>
@@ -686,6 +718,14 @@ export function CalendarWorkspace({
                     </option>
                   ))}
                 </select>
+
+                <input
+                  type="time"
+                  value={newDueTime}
+                  onChange={(e) => setNewDueTime(e.target.value)}
+                  title="Jam tenggat waktu"
+                  className="col-span-2 sm:col-span-1 px-2 py-1.5 text-xs rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#161a12] text-[#333d29] dark:text-white focus:outline-none"
+                />
               </div>
 
               {errorMessage && (
@@ -758,6 +798,11 @@ export function CalendarWorkspace({
                             >
                               {t.priority.toUpperCase()}
                             </span>
+                            {t.dueDate && (
+                              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300 border border-sky-200/70 dark:border-sky-900/50">
+                                {formatTimeShort(t.dueDate)}
+                              </span>
+                            )}
                             {t.category && t.category !== "Semua Tugas" && (
                               <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-[#e8ecde] text-[#414833] dark:bg-[#20261b] dark:text-[#a4ac86]">
                                 #{t.category}

@@ -50,7 +50,7 @@ export const GET: APIRoute = async ({ request, cookies }) => {
 export const POST: APIRoute = async ({ request, cookies }) => {
   try {
     const body = await request.json();
-    const { title, description, priority, category, dueDate, isPinned, subtasks, repeatType } = body;
+    const { title, description, priority, category, dueDate, isPinned, subtasks, repeatType, isCompleted } = body;
 
     if (!title || typeof title !== "string" || !title.trim()) {
       return new Response(
@@ -77,7 +77,8 @@ export const POST: APIRoute = async ({ request, cookies }) => {
         subtasks: Array.isArray(subtasks) ? subtasks : [],
         dueDate: dueDate ? new Date(dueDate) : null,
         isPinned: Boolean(isPinned),
-        isCompleted: false,
+        isCompleted: Boolean(isCompleted),
+        completedAt: isCompleted ? new Date() : null,
       })
       .returning();
 

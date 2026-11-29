@@ -1,6 +1,12 @@
 import { useState, useEffect, useRef } from "react";
 import type { Task, SubTask } from "../db/schema";
-import { authFetch } from "../lib/auth";
+import {
+  fetchTasksWithFallback,
+  initOfflineSyncListeners,
+  resilientTaskMutation,
+  saveTasksSnapshot,
+  TASKS_SYNCED_EVENT,
+} from "../lib/offlineQueue";
 import { playCompletionSound, playPopSound } from "../utils/audio";
 import { fireTaskCompletionConfetti } from "../utils/confetti";
 import { recordTaskCompletionForStreak } from "../utils/streak";
@@ -76,22 +82,28 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
     };
   }, [isRunning, timerMode]);
 
-  // Auth reload listener
+  // Auth & offline sync listener
   useEffect(() => {
-    const handleAuthChange = async () => {
-      try {
-        const res = await authFetch("/api/tasks");
-        const data = await res.json();
-        if (data.success && Array.isArray(data.data)) {
-          setTasks(data.data);
-        }
-      } catch (e) {
-        console.error("Auth reload tasks error:", e);
-      }
+    initOfflineSyncListeners();
+    if (initialTasks.length > 0) {
+      void saveTasksSnapshot(initialTasks);
+    } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+      void fetchTasksWithFallback().then((res) => {
+        if (res?.tasks) setTasks(res.tasks);
+      });
+    }
+
+    const reloadTasks = async () => {
+      const res = await fetchTasksWithFallback();
+      if (res?.tasks) setTasks(res.tasks);
     };
 
-    window.addEventListener("pangenget:auth_change", handleAuthChange);
-    return () => window.removeEventListener("pangenget:auth_change", handleAuthChange);
+    window.addEventListener("pangenget:auth_change", reloadTasks);
+    window.addEventListener(TASKS_SYNCED_EVENT, reloadTasks);
+    return () => {
+      window.removeEventListener("pangenget:auth_change", reloadTasks);
+      window.removeEventListener(TASKS_SYNCED_EVENT, reloadTasks);
+    };
   }, []);
 
   // Format Time string
@@ -115,10 +127,9 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
     );
 
     try {
-      await authFetch(`/api/tasks/${currentTask.id}`, {
+      await resilientTaskMutation(`/api/tasks/${currentTask.id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isCompleted: true }),
+        body: { isCompleted: true },
       });
     } catch (e) {
       console.error(e);
@@ -138,10 +149,9 @@ export function FocusWorkspace({ initialTasks, initialTaskId }: FocusWorkspacePr
     );
 
     try {
-      await authFetch(`/api/tasks/${currentTask.id}`, {
+      await resilientTaskMutation(`/api/tasks/${currentTask.id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ subtasks: updated }),
+        body: { subtasks: updated },
       });
     } catch (e) {
       console.error(e);

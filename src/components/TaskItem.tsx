@@ -17,6 +17,11 @@ import {
   Target,
 } from "lucide-react";
 import { getRepeatLabel } from "../utils/recurring";
+import {
+  formatDueDateBadge,
+  parseDateTimeInput,
+  toDateTimeLocalValue,
+} from "../utils/date";
 
 interface TaskItemProps {
   task: Task;
@@ -45,7 +50,7 @@ export function TaskItem({
   const [editCategory, setEditCategory] = useState<string>(task.category);
   const [editRepeatType, setEditRepeatType] = useState<string>(task.repeatType || "none");
   const [editDueDate, setEditDueDate] = useState<string>(
-    task.dueDate ? new Date(task.dueDate).toISOString().slice(0, 10) : ""
+    toDateTimeLocalValue(task.dueDate)
   );
 
   const subtasks: SubTask[] = Array.isArray(task.subtasks) ? task.subtasks : [];
@@ -61,10 +66,10 @@ export function TaskItem({
     onUpdate(task.id, {
       title: editTitle.trim(),
       description: editDescription.trim() || null,
-      priority: editPriority as any,
+      priority: editPriority as Task["priority"],
       category: finalCategory,
-      repeatType: editRepeatType as any,
-      dueDate: editDueDate ? new Date(editDueDate) : null,
+      repeatType: editRepeatType as Task["repeatType"],
+      dueDate: editDueDate ? parseDateTimeInput(editDueDate) : null,
     });
     setIsEditing(false);
   };
@@ -75,7 +80,7 @@ export function TaskItem({
     setEditPriority(task.priority);
     setEditCategory(task.category);
     setEditRepeatType(task.repeatType || "none");
-    setEditDueDate(task.dueDate ? new Date(task.dueDate).toISOString().slice(0, 10) : "");
+    setEditDueDate(toDateTimeLocalValue(task.dueDate));
     setIsEditing(false);
   };
 
@@ -105,33 +110,7 @@ export function TaskItem({
     onUpdate(task.id, { subtasks: updated });
   };
 
-  // Format due date relative to today
-  const formatDueDate = (dateStr: Date | string | null) => {
-    if (!dateStr) return null;
-    const date = new Date(dateStr);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const target = new Date(date);
-    target.setHours(0, 0, 0, 0);
-
-    const diffDays = Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
-    if (diffDays < 0) {
-      return { label: `Terlewat (${Math.abs(diffDays)}h)`, isOverdue: true };
-    }
-    if (diffDays === 0) {
-      return { label: "Hari ini", isToday: true };
-    }
-    if (diffDays === 1) {
-      return { label: "Besok", isTomorrow: true };
-    }
-    return {
-      label: date.toLocaleDateString("id-ID", { day: "numeric", month: "short" }),
-      isUpcoming: true,
-    };
-  };
-
-  const dueInfo = formatDueDate(task.dueDate);
+  const dueInfo = formatDueDateBadge(task.dueDate);
 
   const priorityMeta = {
     urgent: {
@@ -253,10 +232,10 @@ export function TaskItem({
 
             <div>
               <label className="block text-xs font-semibold text-[#656d4a] dark:text-[#a4ac86] mb-1">
-                Batas Waktu (Due Date)
+                Tenggat Waktu (Tanggal &amp; Jam)
               </label>
               <input
-                type="date"
+                type="datetime-local"
                 value={editDueDate}
                 onChange={(e) => setEditDueDate(e.target.value)}
                 className="w-full px-2.5 py-1.5 lg:py-2 text-xs lg:text-sm rounded-lg border border-[#d5dcce] dark:border-[#333d29] bg-white dark:bg-[#293121] text-[#333d29] dark:text-[#f5f7f1] focus:outline-none focus:ring-2 focus:ring-[#656d4a]"

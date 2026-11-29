@@ -1,4 +1,4 @@
-const CACHE_NAME = "pangenget-cache-v1";
+const CACHE_NAME = "pangenget-cache-v2";
 const STATIC_ASSETS = [
   "/",
   "/kalender",
@@ -94,4 +94,17 @@ self.addEventListener("fetch", (event) => {
       });
     })
   );
+});
+
+// Background Sync: Wake open clients to flush IndexedDB mutation queue
+self.addEventListener("sync", (event) => {
+  if (event.tag === "pangenget-sync-tasks") {
+    event.waitUntil(
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+        clients.forEach((client) => {
+          client.postMessage({ type: "PANGENGET_TRIGGER_SYNC" });
+        });
+      })
+    );
+  }
 });

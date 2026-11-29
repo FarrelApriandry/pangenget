@@ -1,7 +1,12 @@
-import { CheckCircle2, Clock, Star, Sparkles, Trash2, Copy, Check, Flame } from "lucide-react";
+import { CheckCircle2, Clock, Star, Sparkles, Trash2, Copy, Check, Flame, FileText, FileJson } from "lucide-react";
 import { useState } from "react";
 import type { Task } from "../db/schema";
 import type { StreakData } from "../utils/streak";
+import {
+  downloadTextFile,
+  exportTasksToJson,
+  exportTasksToMarkdown,
+} from "../utils/taskExport";
 
 interface TaskStatsProps {
   total: number;
@@ -64,6 +69,18 @@ export function TaskStats({
     }
   };
 
+  const handleExportMarkdown = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const md = exportTasksToMarkdown(tasks);
+    downloadTextFile(`pangenget-tasks-${dateStamp}.md`, md, "text/markdown;charset=utf-8");
+  };
+
+  const handleExportJson = () => {
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const json = exportTasksToJson(tasks);
+    downloadTextFile(`pangenget-backup-${dateStamp}.json`, json, "application/json;charset=utf-8");
+  };
+
   return (
     <div className="p-4 sm:p-5 rounded-2xl border border-neutral-200/90 dark:border-neutral-800/90 bg-white/70 dark:bg-neutral-900/60 backdrop-blur-md shadow-xs space-y-4">
       {/* Top summary row */}
@@ -92,27 +109,49 @@ export function TaskStats({
           </div>
         </div>
 
-        {/* Action Buttons: Copy Standup & Clear Completed */}
+        {/* Action Buttons: Copy Standup, Export MD/JSON & Clear Completed */}
         <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
           {total > 0 && (
-            <button
-              type="button"
-              onClick={handleCopySummary}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333d29] dark:text-[#f5f7f1] bg-[#e8ecde]/70 dark:bg-[#20261b] hover:bg-[#d3dbc3] dark:hover:bg-[#293121] rounded-lg border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale"
-              title="Salin rekap tugas hari ini untuk WhatsApp / Standup"
-            >
-              {copied ? (
-                <>
-                  <Check size={13} className="text-[#656d4a] dark:text-[#a4ac86] stroke-[2.5]" />
-                  <span className="text-[#656d4a] dark:text-[#a4ac86] font-semibold">Tersalin!</span>
-                </>
-              ) : (
-                <>
-                  <Copy size={13} />
-                  <span>Salin Ringkasan</span>
-                </>
-              )}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleCopySummary}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#333d29] dark:text-[#f5f7f1] bg-[#e8ecde]/70 dark:bg-[#20261b] hover:bg-[#d3dbc3] dark:hover:bg-[#293121] rounded-lg border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale cursor-pointer"
+                title="Salin rekap tugas hari ini untuk WhatsApp / Standup"
+              >
+                {copied ? (
+                  <>
+                    <Check size={13} className="text-[#656d4a] dark:text-[#a4ac86] stroke-[2.5]" />
+                    <span className="text-[#656d4a] dark:text-[#a4ac86] font-semibold">Tersalin!</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={13} />
+                    <span>Salin Ringkasan</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportMarkdown}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#333d29] dark:text-[#f5f7f1] bg-[#e8ecde]/50 dark:bg-[#20261b] hover:bg-[#d3dbc3] dark:hover:bg-[#293121] rounded-lg border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale cursor-pointer"
+                title="Unduh daftar tugas sebagai file Markdown (.md)"
+              >
+                <FileText size={13} />
+                <span>.MD</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#333d29] dark:text-[#f5f7f1] bg-[#e8ecde]/50 dark:bg-[#20261b] hover:bg-[#d3dbc3] dark:hover:bg-[#293121] rounded-lg border border-[#d3dbc3] dark:border-[#333d29] transition-colors press-scale cursor-pointer"
+                title="Unduh backup tugas sebagai file JSON (.json)"
+              >
+                <FileJson size={13} />
+                <span>.JSON</span>
+              </button>
+            </>
           )}
 
           {completed > 0 && onClearCompleted && (
